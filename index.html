@@ -1224,68 +1224,43 @@ let state = {
   syncInterval: null
 };
 
-const ADMIN_PASS = 'REMOVED';
 const ADMIN_ID = 'admin';
 
+// Passwords are never stored in this page. Every login is checked by the
+// secure server (Supabase function "api"), which hands back a session key
+// that is sent with every later request. See API_BASE below.
+
 // ============================================================
-// MASTER USERS
+// SUPABASE — cloud database for customer accounts
 // ============================================================
-const MASTER_ID   = 'master';
-const MASTER_PASS = 'REMOVED';
-
-// MASTER_USERS — seed data used to populate Supabase on first run.
-// After seeding, passwords live in Supabase and can be self-changed.
-const MASTER_USERS = [
-  { id: 'master',  pass: 'REMOVED' },
-  { id: 'Rateb',   pass: 'REMOVED' },
-  { id: 'Deia',    pass: 'REMOVED' },
-  { id: 'Udi',     pass: 'REMOVED' },
-  { id: 'Anas',    pass: 'REMOVED' },
-  { id: 'Michy',   pass: 'REMOVED' },
-  { id: 'Ahlam',   pass: 'REMOVED' },
-  { id: 'Lital',   pass: 'REMOVED', noMoney: true },
-  { id: 'suha',    pass: 'REMOVED' },
-];
-
-// GROUP_USERS — seed data. After seeding, passwords live in Supabase.
-const GROUP_USERS = [
-  { id: 'Mohi', pass: 'REMOVED', customers: ['Adham', 'Fady', 'Mohi Private', 'F047', 'F047 - Mohi Friend'] },
-];
-
-// In-memory cache of special users loaded from Supabase
-// Each entry: { id, password, role:'master'|'group', noMoney, customers }
-let _specialUsers = null;
-
-async function loadSpecialUsers() {
-  if (_specialUsers !== null) return _specialUsers;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/special_users?select=*`, {
-      headers: SB_HEADERS, signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const rows = await res.json();
-    _specialUsers = rows.map(r => ({
-      id:        r.id,
-      password:  r.password || '',
-      role:      r.role || 'master',
-      noMoney:   !!r.no_money,
-      customers: (()=>{ try { return r.customers ? JSON.parse(r.customers) : []; } catch(e){ return []; } })()
-    }));
-    return _specialUsers;
-  } catch(e) {
-    console.warn('loadSpecialUsers fallback to hardcoded:', e.message);
-    // Fall back to hardcoded arrays
-    _specialUsers = [
-      ...MASTER_USERS.map(m => ({ id: m.id, password: m.pass, role: 'master', noMoney: !!m.noMoney, customers: [] })),
-      ...GROUP_USERS.map(g => ({ id: g.id, password: g.pass, role: 'group', noMoney: false, customers: g.customers }))
-    ];
-    return _specialUsers;
-  }
+// All data goes through the secure API gateway. The browser never holds a
+// database key: it only holds the session key it got at login.
+const API_BASE = 'https://ruqeatsabjmeycesvrpq.supabase.co/functions/v1/api';
+const SUPABASE_URL = API_BASE; // existing calls use `${SUPABASE_URL}/rest/v1/...`
+const SESSION_KEY = 'octo_session';
+const SB_HEADERS = { 'Content-Type': 'application/json' };
+function setSession(token) {
+  if (token) SB_HEADERS['x-session'] = token; else delete SB_HEADERS['x-session'];
+  try { if (token) localStorage.setItem(SESSION_KEY, token); else localStorage.removeItem(SESSION_KEY); } catch(e) {}
 }
-
+async function apiLogin(user, pass) {
+  try {
+    const res = await fetch(`${API_BASE}/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user, pass })
+    });
+    const j = await res.json().catch(() => null);
+    return j || { ok: false, error: 'server' };
+  } catch(e) { return { ok: false, error: 'network' }; }
+}
+async function apiLogout() {
+  try { if (SB_HEADERS['x-session']) await fetch(`${API_BASE}/logout`, { method: 'POST', headers: SB_HEADERS }); } catch(e) {}
+  setSession(null);
+  try {
+    // Ledger copies kept in this browser are removed on sign-out.
+    ['nasaLedgerLastGoodShipments','nasaLedgerLastGoodCloud'].forEach(k => localStorage.removeItem(k));
+  } catch(e) {}
+}
 async function sbUpdateSpecialUserPassword(id, newPass) {
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/special_users?id=eq.${encodeURIComponent(id)}`, {
@@ -1293,65 +1268,8 @@ async function sbUpdateSpecialUserPassword(id, newPass) {
       headers: { ...SB_HEADERS, 'Prefer': 'return=minimal' },
       body: JSON.stringify({ password: newPass })
     });
-    if (res.ok && _specialUsers) {
-      const u = _specialUsers.find(x => x.id === id);
-      if (u) u.password = newPass;
-    }
     return res.ok;
   } catch(e) { console.error('sbUpdateSpecialUserPassword:', e); return false; }
-}
-
-async function seedSpecialUsersIfNeeded() {
-  // Check if table is empty; if so, seed from hardcoded arrays
-  try {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/special_users?select=id&limit=1`, { headers: SB_HEADERS });
-    if (!res.ok) return;
-    const rows = await res.json();
-    if (rows.length > 0) return; // already seeded
-    // Seed all master + group users
-    const seeds = [
-      ...MASTER_USERS.map(m => ({ id: m.id, password: m.pass, role: 'master', no_money: !!m.noMoney, customers: '[]' })),
-      ...GROUP_USERS.map(g => ({ id: g.id, password: g.pass, role: 'group', no_money: false, customers: JSON.stringify(g.customers) }))
-    ];
-    await fetch(`${SUPABASE_URL}/rest/v1/special_users`, {
-      method: 'POST',
-      headers: { ...SB_HEADERS, 'Prefer': 'resolution=merge-duplicates' },
-      body: JSON.stringify(seeds)
-    });
-    console.log('Seeded special_users table');
-  } catch(e) { console.warn('seedSpecialUsers error:', e); }
-}
-
-// ============================================================
-// SUPABASE — cloud database for customer accounts
-// ============================================================
-const SUPABASE_URL = 'https://ruqeatsabjmeycesvrpq.supabase.co';
-const SUPABASE_KEY = 'REMOVED';
-const SB_HEADERS = {
-  'Content-Type': 'application/json',
-  'apikey': SUPABASE_KEY,
-  'Authorization': 'Bearer ' + SUPABASE_KEY
-};
-
-// ── NASA Ledger access tokens (the "Money" button's login-free gate) ──
-// Mints a random, short-lived token in Supabase for the current login, so
-// the Ledger can confirm "this really did come from octopus-track.com just
-// now" instead of trusting whatever's in the URL. Valid 12 hours — long
-// enough for a normal day's use, short enough that a stale/leaked link
-// stops working on its own. See create_ledger_sessions_table.sql for the
-// table + the validate_ledger_token() function the Ledger calls to check it.
-async function createLedgerToken(userId) {
-  try {
-    const token = (crypto.randomUUID ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2)))
-      + '-' + Math.random().toString(36).slice(2);
-    const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/ledger_sessions`, {
-      method: 'POST',
-      headers: { ...SB_HEADERS, 'Prefer': 'return=minimal' },
-      body: JSON.stringify({ token, user_id: userId, expires_at: expiresAt })
-    });
-    return res.ok ? token : null;
-  } catch(e) { console.error('createLedgerToken:', e); return null; }
 }
 
 // ── Shipment data storage in Supabase ──────────────────────
@@ -1499,14 +1417,8 @@ function loadState() {
       state.driveLink = parsed.driveLink || '';
       state.driveLink2026 = parsed.driveLink2026 || '';
       state.lastSync = parsed.lastSync || null;
-      // Auto-migrate old broken 2025 GAS URL to new working one
-      const OLD_2025_URL = 'REMOVED';
-      const NEW_2025_URL = 'https://script.google.com/macros/s/REMOVED/exec';
-      if (state.driveLink && state.driveLink.includes(OLD_2025_URL)) {
-        state.driveLink = NEW_2025_URL;
-        saveState();
-      }
     }
+    saveState(); // rewrites this browser's copy without any passwords or sheet addresses
   } catch(e) {}
 }
 
@@ -1528,9 +1440,9 @@ function saveState() {
   try {
     // Only save customers and settings — never cache shipment data
     localStorage.setItem('cleartrack_state', JSON.stringify({
-      customers: state.customers,
-      driveLink: state.driveLink,
-      driveLink2026: state.driveLink2026,
+      customers: {},
+      driveLink: state.driveLink ? 'saved' : '',
+      driveLink2026: state.driveLink2026 ? 'saved' : '',
       lastSync: state.lastSync
     }));
   } catch(e) {}
@@ -1557,69 +1469,36 @@ async function doLogin() {
   const pass = document.getElementById('loginPass').value;
   const err = document.getElementById('loginError');
   const btn = document.querySelector('#loginScreen .btn-primary');
+  if (!user || !pass) return;
 
-  if (user === ADMIN_ID && pass === ADMIN_PASS) {
-    state.currentUser = ADMIN_ID;
-    state.isAdmin = true;
-    state.isMaster = false;
-    logActivity('Login', ADMIN_ID, 'Admin login');
-    enterApp();
-    return;
-  }
-
-  // Load all special users (master + group) from Supabase (with hardcoded fallback)
-  // and regular customers — do both in parallel for speed
   btn.textContent = t('signin') + '...';
   btn.disabled = true;
-  const [specialUsers] = await Promise.all([
-    loadSpecialUsers(),
-    loadCustomersFromCloud()
-  ]);
+  const r = await apiLogin(user, pass);
   btn.textContent = t('signin');
   btn.disabled = false;
 
-  // Master user login (Supabase-backed)
-  const masterMatch = specialUsers.find(m => m.role === 'master' && m.id.toLowerCase() === user.toLowerCase() && m.password === pass);
-  if (masterMatch) {
-    state.currentUser = masterMatch.id;
-    state.isAdmin = false;
-    state.isMaster = true;
-    state.noMoney = !!masterMatch.noMoney;
-    logActivity('Login', masterMatch.id, 'Master user login');
-    enterApp();
+  if (!r.ok) {
+    err.textContent = r.error === 'network' || r.error === 'server'
+      ? '⚠️ Could not reach server. Check your connection and try again.'
+      : r.error === 'locked'
+        ? 'Too many wrong attempts. Please wait 15 minutes and try again.'
+        : 'Invalid credentials. Please try again.';
+    setTimeout(() => err.textContent = '', 5000);
     return;
   }
 
-  // Group user login (Supabase-backed)
-  const groupMatch = specialUsers.find(g => g.role === 'group' && g.id.toLowerCase() === user.toLowerCase() && g.password === pass);
-  if (groupMatch) {
-    state.currentUser = groupMatch.id;
-    state.isAdmin = false;
-    state.isMaster = false;
-    logActivity('Login', groupMatch.id, 'Group user login');
-    state.isGroup = true;
-    state.groupCustomers = groupMatch.customers.map(c => c.toLowerCase());
-    enterApp();
-    return;
-  }
-
-  // Customer login — match by customer ID (case insensitive)
-  const custId = Object.keys(state.customers).find(k => k.toLowerCase() === user.toLowerCase());
-  if (custId && state.customers[custId].password === pass) {
-    state.currentUser = custId;
-    state.isAdmin = false;
-    state.isMaster = false;
-    logActivity('Login', custId, 'Customer login');
-    enterApp();
-    return;
-  }
-
-  const cloudFailed = Object.keys(state.customers).length === 0;
-  err.textContent = cloudFailed
-    ? '⚠️ Could not reach server. Check your connection and try again.'
-    : 'Invalid credentials. Please try again.';
-  if (!cloudFailed) logActivity('Login Failed', user, 'Invalid credentials');
-  setTimeout(() => err.textContent = '', 4000);
+  setSession(r.token);
+  document.getElementById('loginPass').value = '';
+  state.currentUser = r.id;
+  state.isAdmin  = r.kind === 'admin';
+  state.isMaster = r.kind === 'master';
+  state.isGroup  = r.kind === 'group';
+  state.noMoney  = !!r.noMoney;
+  state.moneyAccess = r.money || null;
+  state.groupCustomers = (r.customers || []).map(c => String(c).toLowerCase());
+  await loadCustomersFromCloud();
+  if (r.kind === 'customer' && !state.customers[r.id]) state.customers[r.id] = { name: r.name || '', password: '', phone: '' };
+  enterApp();
 }
 
 function enterApp() {
@@ -1650,33 +1529,14 @@ function enterApp() {
     const _canChange = !state.isAdmin && (state.currentUser || '').toString() !== '88';
     _cpBtn.style.display = _canChange ? 'inline-flex' : 'none';
   }
-  // Show the Money button for michy (full access) and for the handful of
-  // master users who've been given a scoped-down view of the NASA Ledger
-  // (suha/anas/rateb → Deia account only; udi → External Account only). The
-  // Ledger has no login of its own and can only be opened through this
-  // button: clicking it creates a short-lived access token in Supabase
-  // (createLedgerToken, below) and opens the Ledger with that token in the
-  // link — a bare/copied ledger.html URL, or an old/expired token, shows a
-  // lock screen there instead of any shipment or customer data.
+  // Show the Money button only to users the server lists with Money access.
+  // The Ledger itself checks the same login session again before showing anything.
   const _moneyBtn = document.getElementById('moneyBtn');
   if (_moneyBtn) {
-    const _moneyUsers = ['michy', 'suha', 'anas', 'rateb', 'udi'];
-    const _curUserLc = (state.currentUser || '').toString().toLowerCase();
-    const _hasMoneyAccess = _moneyUsers.includes(_curUserLc);
+    // Who may open the Money page is decided by the server (money_access).
+    const _hasMoneyAccess = !!state.moneyAccess;
     _moneyBtn.style.display = _hasMoneyAccess ? 'inline-flex' : 'none';
-    _moneyBtn.onclick = () => {
-      // Open the tab synchronously (before the await) so browsers don't
-      // treat it as a blocked popup — then point it at the Ledger once the
-      // token exists.
-      const _ledgerTab = window.open('', '_blank');
-      createLedgerToken(_curUserLc).then(token => {
-        if (token && _ledgerTab) {
-          _ledgerTab.location = 'ledger.html?token=' + encodeURIComponent(token);
-        } else if (_ledgerTab) {
-          _ledgerTab.document.write('Could not open the Ledger — please try again.');
-        }
-      });
-    };
+    _moneyBtn.onclick = () => { window.open('ledger.html', '_blank'); };
   }
 
   if (state.isAdmin) {
@@ -1706,7 +1566,7 @@ function enterApp() {
 
   // Sync on every login for ALL users, then auto-refresh every 2 hours
   if (state.syncInterval) clearInterval(state.syncInterval);
-  if (state.driveLink || state.driveLink2026) {
+  if (state.isAdmin || (state.isMaster && !state.noMoney)) {
     showToast('🔄 Syncing latest shipment data...', 'info');
     fetchFromDrive().then(() => {
       showToast('✓ Data synced & up to date', 'success');
@@ -1724,7 +1584,9 @@ function doLogout() {
   state.noMoney = false;
   const _moneyBtnOut = document.getElementById('moneyBtn');
   if (_moneyBtnOut) _moneyBtnOut.style.display = 'none';
-  _specialUsers = null; // clear cache so next login fetches fresh from Supabase
+  apiLogout();
+  state.customers = {};
+  state.moneyAccess = null;
   // Restore guest language preference on logout
   loadUserLang('guest');
   if (state.syncInterval) clearInterval(state.syncInterval);
@@ -2276,6 +2138,18 @@ function extractFileId(link) {
 
 async function fetchOneFile(link){
   if(!link||!link.trim())return null;link=link.trim();
+  if(link.startsWith(API_BASE+'/drive/')){
+    try{
+      const r=await fetch(link,{headers:SB_HEADERS});
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const b64=(await r.text()).trim();
+      if(!b64||b64.length<100||b64.startsWith('<')||b64.startsWith('{'))throw new Error('Bad response');
+      const bin=atob(b64);const ab=new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++)ab[i]=bin.charCodeAt(i);
+      if(ab[0]!==0x50||ab[1]!==0x4B)throw new Error('Not a valid xlsx file');
+      return XLSX.read(ab,{type:'array'});
+    }catch(e){console.error('Drive fetch error:',e.message);return null;}
+  }
   if(link.includes('script.google.com/macros')){
     try{
       const controller=new AbortController();
@@ -2305,13 +2179,13 @@ async function fetchOneFile(link){
   return null;
 }
 async function fetchFromDrive(){
-  if(!state.driveLink&&!state.driveLink2026)return;
+  if(!(state.isAdmin||(state.isMaster&&!state.noMoney)))return;
   updateDriveStatus2('loading','2025');
   updateDriveStatus2('loading','2026');
   try {
     const[wb25,wb26]=await Promise.all([
-      state.driveLink?fetchOneFile(state.driveLink):Promise.resolve(null),
-      state.driveLink2026?fetchOneFile(state.driveLink2026):Promise.resolve(null)
+      fetchOneFile(API_BASE+'/drive/2025'),
+      fetchOneFile(API_BASE+'/drive/2026')
     ]);
     window._lastWB=wb25;window._lastWB2026=wb26;
     if(!wb25&&!wb26){
@@ -2352,10 +2226,13 @@ function saveDriveLink(year) {
 // read the same data source your admin panel uses.
 async function syncDriveLinksToCloud() {
   try {
+    // Only real sheet addresses typed into the admin panel are sent; the
+    // server keeps them and never shows them to any browser again.
     const rows = [
       { key: 'driveLink',     value: state.driveLink     || '' },
       { key: 'driveLink2026', value: state.driveLink2026 || '' }
-    ];
+    ].filter(r => /^https:\/\//.test(r.value));
+    if (!rows.length) return;
     await fetch(`${SUPABASE_URL}/rest/v1/app_settings`, {
       method: 'POST',
       headers: { ...SB_HEADERS, 'Prefer': 'resolution=merge-duplicates' },
