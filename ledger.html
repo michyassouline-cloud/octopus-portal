@@ -1594,6 +1594,7 @@ window.__ledgerMain = function(){
   var searchTerm = "";
   var pageState = {}; // per-table pagination cursor
   var customerAccountFilter = "all"; // "all" | "Michy" | "Deia" | "Ayman" — Customers tab only
+  var paylogFilter = { type:"all", account:"all", status:"all", method:"all", from:"", to:"" }; // Payment Log tab filter bar
 
   // ---------- access control (per-user view restriction + token gate) ----------
   // The Ledger has no login screen of its own — instead, the portal mints a
@@ -4548,6 +4549,38 @@ window.__ledgerMain = function(){
     }
     all.sort(function(a,b){ return (b.date||'').localeCompare(a.date||'') || (b.id||'').localeCompare(a.id||''); });
 
+    // ---- filter bar: direction (customer/NASA), agent, pending status, method, date range ----
+    // Applied on top of access + search. Everything below (tiles, weekly/monthly
+    // tables, the customer snapshot and the payments list) is built from
+    // `filtered`, so every number on the page adapts to the filter bar.
+    var filtered = all.filter(function(p){
+      if(paylogFilter.type!=='all' && p.type!==paylogFilter.type) return false;
+      if(paylogFilter.account!=='all' && p.account!==paylogFilter.account) return false;
+      if(paylogFilter.method!=='all' && p.method!==paylogFilter.method) return false;
+      if(paylogFilter.status==='pending' && !isPendingCheck(p)) return false;
+      if(paylogFilter.status==='completed' && isPendingCheck(p)) return false;
+      if(paylogFilter.from && (p.date||'') < paylogFilter.from) return false;
+      if(paylogFilter.to && (p.date||'') > paylogFilter.to) return false;
+      return true;
+    });
+
+    function plSel(name, label, opts){
+      return '<label class="mm-f">'+label+'<select data-paylog-f="'+name+'" class="wf-select"><option value="all">All</option>'+opts.map(function(o){
+        var v = Array.isArray(o)?o[0]:o, t = Array.isArray(o)?o[1]:o;
+        return '<option value="'+esc(v)+'" '+(paylogFilter[name]===v?'selected':'')+'>'+esc(t)+'</option>';
+      }).join('')+'</select></label>';
+    }
+    var paylogFiltersOn = Object.keys(paylogFilter).some(function(k){ return paylogFilter[k] && paylogFilter[k]!=='all'; });
+    var filterBarHtml = '<div class="mm-filters">'+
+        plSel('type','Direction',[['customer','From customers'],['nasa','To NASA']])+
+        plSel('account','Agent',accessibleAccounts())+
+        plSel('status','Status',[['pending','Pending'],['completed','Completed']])+
+        plSel('method','Method',[['cash','Cash'],['check','Check'],['bank','Bank transfer']])+
+        '<label class="mm-f">From<input type="date" data-paylog-f="from" value="'+esc(paylogFilter.from)+'"></label>'+
+        '<label class="mm-f">To<input type="date" data-paylog-f="to" value="'+esc(paylogFilter.to)+'"></label>'+
+        (paylogFiltersOn ? '<button class="btn small ghost" data-paylog-clear>Clear filters</button>' : '')+
+      '</div>';
+
     // If the search narrows the results down to a handful of customers, surface a visual
     // snapshot of each one's whole file (paid %, balance, credit-limit usage) above the list.
     // A loose match like "mohi" (which hits both "Mohi" and "Mohi Private") still shows a
@@ -4556,7 +4589,7 @@ window.__ledgerMain = function(){
     var snapshotHtml = '';
     if(searchTerm){
       var keysInResults = {};
-      all.forEach(function(p){ if(p.type==='customer' && p.customer && p.account) keysInResults[p.account+'\u0001'+p.customer]=true; });
+      filtered.forEach(function(p){ if(p.type==='customer' && p.customer && p.account) keysInResults[p.account+'\u0001'+p.customer]=true; });
       var keys = Object.keys(keysInResults);
       if(keys.length>=1 && keys.length<=5){
         snapshotHtml = keys.filter(function(k){ return custByKey[k]; })
@@ -4576,7 +4609,7 @@ window.__ledgerMain = function(){
     var monthStartStr = now.getFullYear()+'-'+pad2(now.getMonth()+1)+'-01';
     var nasaTotals = {}, custTotals = {};
     accessibleAccounts().forEach(function(a){ nasaTotals[a] = {week:0, month:0}; custTotals[a] = {week:0, month:0}; });
-    all.forEach(function(p){
+    filtered.forEach(function(p){
       var amt = effectiveAmount(p);
       if(!amt || !p.account) return;
       var bucket = p.type==='customer' ? custTotals : nasaTotals;
@@ -4608,27 +4641,45 @@ window.__ledgerMain = function(){
       }).join(' ')+'</div>';
     }
 
-    var rows = all.map(function(p){
+    var rows = filtered.map(function(p){
       var who = p.type==='customer' ? esc(p.customer) : 'NASA payment';
       var badge = p.type==='customer' ? '<span class="pill accent">Customer</span>' : '<span class="pill">NASA</span>';
       return '<tr><td>'+fmtDate(p.date)+'</td><td>'+badge+'</td><td>'+agentBadges(p)+'</td><td>'+who+'</td><td class="num">'+fmt(p.amount)+paymentBadges(p)+'</td><td class="muted">'+esc(p.note||'—')+'</td>'+
         '<td><button class="btn small ghost" data-edit-paylog="'+p.type+':'+p.id+'">Edit</button> <button class="btn small ghost danger" data-del="'+p.type+':'+p.id+'">Remove</button></td></tr>';
     }).join('');
 
+    var entriesLogged = filtered.length;
+    var fromCustomersTotal = filtered.filter(function(p){ return p.type==='customer'; }).reduce(function(a,p){return a+effectiveAmount(p);},0);
+    var toNasaTotal = filtered.filter(function(p){ return p.type==='nasa'; }).reduce(function(a,p){return a+effectiveAmount(p);},0);
+
     root.innerHTML =
+      filterBarHtml+
       '<div class="grid-cards">'+
-        '<div class="card"><div class="card-label">Entries logged</div><div class="card-value">'+(state.customerPayments.length+state.nasaPayments.length)+'</div></div>'+
-        '<div class="card"><div class="card-label">From customers</div><div class="card-value">'+fmt(state.customerPayments.reduce(function(a,p){return a+effectiveAmount(p);},0))+'</div></div>'+
-        '<div class="card"><div class="card-label">To NASA</div><div class="card-value">'+fmt(state.nasaPayments.reduce(function(a,p){return a+effectiveAmount(p);},0))+'</div></div>'+
+        '<div class="card"><div class="card-label">Entries logged</div><div class="card-value">'+entriesLogged+'</div></div>'+
+        '<div class="card"><div class="card-label">From customers</div><div class="card-value">'+fmt(fromCustomersTotal)+'</div></div>'+
+        '<div class="card"><div class="card-label">To NASA</div><div class="card-value">'+fmt(toNasaTotal)+'</div></div>'+
       '</div>'+
       periodHtml+
       snapshotHtml+
-      '<div class="section"><div class="section-head"><h2>All payments</h2><span class="hint">'+all.length+' matching'+(searchTerm?' “'+esc(searchTerm)+'”':'')+'</span></div>'+
+      '<div class="section"><div class="section-head"><h2>All payments</h2><span class="hint">'+filtered.length+' matching'+(searchTerm?' “'+esc(searchTerm)+'”':'')+'</span></div>'+
       '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Agent</th><th>Who</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead>'+
-      '<tbody>'+(rows || '<tr><td colspan="7" class="empty">No payments'+(searchTerm?' match “'+esc(searchTerm)+'”':' logged yet. Use “+ Log Payment” to add the first one.')+'.</td></tr>')+'</tbody></table></div></div>';
+      '<tbody>'+(rows || '<tr><td colspan="7" class="empty">No payments'+(paylogFiltersOn||searchTerm?' match the current filter'+(searchTerm?' “'+esc(searchTerm)+'”':'')+'.':' logged yet. Use “+ Log Payment” to add the first one.')+'</td></tr>')+'</tbody></table></div></div>';
   }
 
-  function renderView(view){
+  document.addEventListener('click', function(ev){
+    if((ev.target.closest('[data-paylog-clear]'))){
+      paylogFilter = { type:'all', account:'all', status:'all', method:'all', from:'', to:'' };
+      renderPaymentLog();
+    }
+  });
+  document.addEventListener('change', function(ev){
+    var el = ev.target.closest('[data-paylog-f]');
+    if(!el || currentView!=='paymentlog') return;
+    paylogFilter[el.dataset.paylogF] = el.value || (el.tagName==='SELECT' ? 'all' : '');
+    renderPaymentLog();
+  });
+
+function renderView(view){
     try { setTimeout(updateLateBadges, 0); } catch(e){}
     if(view==='overview') renderOverview();
     else if(view.indexOf('notfinished-')===0) renderNotFinished(view.slice(12));
