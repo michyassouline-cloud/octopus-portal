@@ -436,6 +436,7 @@
       <button class="navitem" data-view="customers"><span class="dot"></span>Customers</button>
       <button class="navitem" data-view="paymentlog"><span class="dot"></span>Payment Log</button>
       <button class="navitem" data-view="backups"><span class="dot"></span>Backups</button>
+      <button class="navitem" data-view="recyclebin"><span class="dot"></span>Recycle Bin</button>
       <div class="navlabel">Workflow</div>
       <button class="navitem" data-view="problems"><span class="dot"></span>Problems</button>
       <button class="navitem" data-view="agreements"><span class="dot"></span>Agreements</button>
@@ -484,6 +485,7 @@
     <section class="view" id="view-search"></section>
     <section class="view" id="view-statement"></section>
     <section class="view" id="view-backups"></section>
+    <section class="view" id="view-recyclebin"></section>
     <section class="view" id="view-problems"></section>
     <section class="view" id="view-agreements"></section>
     <section class="view" id="view-tasks"></section>
@@ -736,8 +738,196 @@ window.__ledgerMain = function(){
     s.problems = s.problems || [];
     s.agreements = s.agreements || [];
     s.tasks = s.tasks || [];
+    s.recycleBin = s.recycleBin || [];
     return s;
   }
+
+
+  // ---------- recycle bin ----------
+  // Nothing is deleted straight away any more: a removed entry is moved here,
+  // with a copy of exactly how it was, and can be put back where it came from.
+  // Ledger entries live in state.recycleBin; bank movements and My Money
+  // entries keep their own bin inside their own (Michy-only) data, so they
+  // never become visible to anyone who can't already see them.
+  var BIN_KINDS = {
+    customerPayments:       { label:'Customer payment',  view:'paymentlog' },
+    nasaPayments:           { label:'NASA payment',      view:'paymentlog' },
+    externalWorkerPayments: { label:'External Account',  view:'extworker-' },
+    officeExpenses:         { label:'Office expense',    view:'officeexp-' },
+    problems:               { label:'Problem',           view:'problems' },
+    agreements:             { label:'Agreement',         view:'agreements' },
+    tasks:                  { label:'Task',              view:'tasks' },
+    bankTx:                 { label:'Bank movement',     view:'banks' },
+    privEntries:            { label:'My Money',          view:'mymoney' }
+  };
+  var binFilter = { kind:'all', q:'' };
+  function binHolder(kind){ return kind==='bankTx' ? bank : kind==='privEntries' ? priv : state; }
+  function binList(kind){
+    var h = binHolder(kind); if(!h) return null;
+    if(kind==='bankTx') return h.tx || (h.tx = []);
+    if(kind==='privEntries') return h.entries || (h.entries = []);
+    return h[kind] || (h[kind] = []);
+  }
+  function setBinList(kind, arr){
+    if(kind==='bankTx') bank.tx = arr; else if(kind==='privEntries') priv.entries = arr; else state[kind] = arr;
+  }
+  function saveForKind(kind, msg){
+    if(kind==='bankTx') return saveBank(msg);
+    if(kind==='privEntries') return savePriv(msg);
+    return persist(msg);
+  }
+  function rerenderAfterBin(){ try { renderView(currentView); } catch(e){ console.error(e); } }
+  // Moves one entry into the bin. Returns true if it was found.
+  function moveToBin(kind, id){
+    var list = binList(kind);
+    if(!list) return false;
+    var item = list.find(function(x){ return x.id===id; });
+    if(!item) return false;
+    var h = binHolder(kind);
+    h.recycleBin = h.recycleBin || [];
+    h.recycleBin.push({ id:'rb_'+uid(), kind:kind, item:deepCopy(item), deletedAt:new Date().toISOString(), deletedBy:(ACCESS && ACCESS.label) || '' });
+    setBinList(kind, list.filter(function(x){ return x.id!==id; }));
+    if(kind==='customerPayments') sbDeletePaymentRow('customer_payments', id);
+    if(kind==='nasaPayments') sbDeletePaymentRow('nasa_payments', id);
+    return true;
+  }
+  // Asks first, then moves the entry to the bin and saves.
+  function confirmMoveToBin(kind, id, what){
+    openConfirmModal('Move '+(what||'this entry')+' to the Recycle Bin? You can restore it from there at any time.', function(){
+      if(!moveToBin(kind, id)){ toast('That entry was already removed.', true); return; }
+      rerenderAfterBin();
+      saveForKind(kind, (BIN_KINDS[kind] ? BIN_KINDS[kind].label : 'Entry')+' moved to the Recycle Bin.');
+    }, 'Move to Recycle Bin');
+  }
+  function binAccountOk(e){
+    if(ACCESS.full) return true;
+    if(ACCESS.scope==='external-only') return (e.kind==='externalWorkerPayments' || e.kind==='officeExpenses');
+    var acct = e.item && e.item.account;
+    if(e.kind==='bankTx' || e.kind==='privEntries') return false;
+    return !acct || accessibleAccounts().indexOf(acct) > -1;
+  }
+  function binDescribe(e){
+    var x = e.item || {}, k = e.kind, parts = [], amount = null, cur = 'ILS', date = x.date || '';
+    if(k==='customerPayments'){ parts = [x.customer, x.account, x.method]; amount = x.amount; }
+    else if(k==='nasaPayments'){ parts = ['NASA', x.account, x.method]; amount = x.amount; }
+    else if(k==='externalWorkerPayments'){ parts = [x.payee, x.reason, x.ref, x.account]; amount = x.amount; }
+    else if(k==='officeExpenses'){ parts = [x.payee, x.reason, x.account]; amount = x.amount; cur = x.currency || 'ILS'; }
+    else if(k==='problems'){ parts = [x.customer, x.type, x.account]; amount = x.amount || x.value || null; cur = x.currency || 'ILS'; }
+    else if(k==='agreements'){ parts = [x.customer, x.title, x.account]; date = x.validFrom || ''; }
+    else if(k==='tasks'){ parts = [x.title, x.account]; date = x.due || x.createdAt || ''; }
+    else if(k==='bankTx'){
+      var a = bank && (bank.accounts||[]).find(function(b){ return b.id===x.bankId; });
+      parts = [x.description, x.ref, a ? a.name : x.bankId]; amount = x.amount; cur = a ? a.currency : '';
+    }
+    else if(k==='privEntries'){ parts = [x.person, x.project, x.purpose]; amount = x.dir==='in' ? +x.amount : -(+x.amount||0); cur = x.currency || 'ILS'; }
+    return { text: parts.filter(function(s){ return s!=null && String(s).trim()!==''; }).join(' · '), amount: amount, cur: cur, date: date };
+  }
+  function allBinEntries(){
+    var out = [];
+    (state.recycleBin||[]).forEach(function(e){ out.push({ holder:'state', e:e }); });
+    if(ACCESS.full && bank) (bank.recycleBin||[]).forEach(function(e){ out.push({ holder:'bank', e:e }); });
+    if(ACCESS.full && priv) (priv.recycleBin||[]).forEach(function(e){ out.push({ holder:'priv', e:e }); });
+    return out.filter(function(r){ return binAccountOk(r.e); });
+  }
+  function holderObj(name){ return name==='bank' ? bank : name==='priv' ? priv : state; }
+  function restoreFromBin(holderName, binId){
+    var h = holderObj(holderName); if(!h) return;
+    var e = (h.recycleBin||[]).find(function(x){ return x.id===binId; });
+    if(!e) { toast('Already restored.', true); return; }
+    var list = binList(e.kind) || [];
+    if(!list.some(function(x){ return x.id===e.item.id; })) setBinList(e.kind, list.concat([deepCopy(e.item)]));
+    h.recycleBin = h.recycleBin.filter(function(x){ return x.id!==binId; });
+    if(e.kind==='customerPayments') sbUpsertPaymentRow('customer_payments', customerPaymentToRow(e.item));
+    if(e.kind==='nasaPayments') sbUpsertPaymentRow('nasa_payments', nasaPaymentToRow(e.item));
+    rerenderAfterBin();
+    saveForKind(e.kind, (BIN_KINDS[e.kind] ? BIN_KINDS[e.kind].label : 'Entry')+' restored to where it was.');
+  }
+  function deleteForever(holderName, binId){
+    var h = holderObj(holderName); if(!h) return;
+    var e = (h.recycleBin||[]).find(function(x){ return x.id===binId; });
+    if(!e) return;
+    openConfirmModal('Delete this entry forever? It will no longer be restorable from the Recycle Bin.', function(){
+      h.recycleBin = h.recycleBin.filter(function(x){ return x.id!==binId; });
+      rerenderAfterBin();
+      saveForKind(e.kind, 'Deleted forever.');
+    }, 'Delete forever');
+  }
+  function renderRecycleBin(){
+    var root = document.getElementById('view-recyclebin');
+    if(ACCESS.full && (!bank || !priv)){
+      root.innerHTML = '<div class="empty">Loading the Recycle Bin…</div>';
+      Promise.all([loadBank(), loadPriv()]).then(function(){ if(currentView==='recyclebin') renderRecycleBin(); })
+        .catch(function(){ if(currentView==='recyclebin'){ bank = bank || { accounts:[], tx:[] }; priv = priv || { entries:[] }; renderRecycleBin(); } });
+      return;
+    }
+    var all = allBinEntries().sort(function(a,b){ return (b.e.deletedAt||'').localeCompare(a.e.deletedAt||''); });
+    var kindsPresent = {};
+    all.forEach(function(r){ kindsPresent[r.e.kind] = true; });
+    var q = (binFilter.q||'').toLowerCase();
+    var list = all.filter(function(r){
+      if(binFilter.kind!=='all' && r.e.kind!==binFilter.kind) return false;
+      if(q){ var d = binDescribe(r.e); if((d.text+' '+(r.e.deletedBy||'')).toLowerCase().indexOf(q)===-1) return false; }
+      return true;
+    });
+    var rows = list.map(function(r){
+      var e = r.e, d = binDescribe(e);
+      var when = e.deletedAt ? new Date(e.deletedAt) : null;
+      var whenTxt = when ? (fmtDate(localDateISO(when))+' '+String(when.getHours()).padStart(2,'0')+':'+String(when.getMinutes()).padStart(2,'0')) : '—';
+      return '<tr><td style="white-space:nowrap;">'+whenTxt+'</td>'+
+        '<td><span class="pill">'+esc(BIN_KINDS[e.kind] ? BIN_KINDS[e.kind].label : e.kind)+'</span></td>'+
+        '<td>'+esc(d.text||'—')+(d.date?'<div class="wf-cellnote">Dated '+fmtDate(d.date)+'</div>':'')+'</td>'+
+        '<td class="num" style="white-space:nowrap;">'+(d.amount!=null && d.amount!=='' ? fmt(d.amount)+(d.cur?' <span class="muted" style="font-size:11px;">'+esc(d.cur)+'</span>':'') : '—')+'</td>'+
+        '<td>'+esc(e.deletedBy||'—')+'</td>'+
+        '<td style="white-space:nowrap;"><button class="btn small" data-bin-restore="'+r.holder+':'+e.id+'">Restore</button> '+
+          '<button class="btn small ghost danger" data-bin-forever="'+r.holder+':'+e.id+'">Delete forever</button></td></tr>';
+    }).join('');
+    var kindOpts = '<option value="all">Everything</option>'+Object.keys(BIN_KINDS).filter(function(k){ return kindsPresent[k]; }).map(function(k){
+      return '<option value="'+k+'" '+(binFilter.kind===k?'selected':'')+'>'+esc(BIN_KINDS[k].label)+'</option>';
+    }).join('');
+    root.innerHTML =
+      '<div class="grid-cards"><div class="card"><div class="card-label">In the Recycle Bin</div><div class="card-value">'+all.length+'</div>'+
+        '<div class="card-sub">Removed entries stay here until you restore them or delete them forever.</div></div></div>'+
+      '<div class="section"><div class="section-head"><h2>Recycle Bin</h2></div>'+
+        '<div class="mm-filters">'+
+          '<label class="mm-f">Section<select id="bin-f-kind" class="wf-select">'+kindOpts+'</select></label>'+
+          '<label class="mm-f">Search<input type="text" id="bin-f-q" value="'+esc(binFilter.q)+'" placeholder="name, reason, who…"></label>'+
+        '</div>'+
+        '<div class="table-wrap"><table><thead><tr><th>Removed</th><th>From</th><th>Entry</th><th class="num">Amount</th><th>Removed by</th><th></th></tr></thead><tbody>'+
+          (rows || '<tr><td colspan="6" class="empty">'+(all.length ? 'Nothing matches this filter.' : 'The Recycle Bin is empty.')+'</td></tr>')+
+        '</tbody></table></div></div>';
+  }
+  document.addEventListener('click', function(ev){
+    var el;
+    if((el = ev.target.closest('[data-officeexp-clear]'))){
+      officeExpPeriodFilter = 'all'; officeExpReasonFilter = 'all'; officeExpPayeeFilter = 'all'; officeExpCurFilter = 'all'; officeExpFrom = ''; officeExpTo = '';
+      renderView(currentView); return;
+    }
+    if((el = ev.target.closest('[data-officeexp-pick]'))){
+      ev.preventDefault();
+      var pk = el.dataset.officeexpPick, ci = pk.indexOf(':'), which = pk.slice(0, ci), val = pk.slice(ci+1);
+      if(which==='reason') officeExpReasonFilter = val; else officeExpPayeeFilter = val;
+      renderView(currentView); return;
+    }
+    if((el = ev.target.closest('[data-bin-del]'))){
+      ev.preventDefault(); ev.stopPropagation();
+      var bd = el.dataset.binDel.split(':');
+      confirmMoveToBin(bd[0], bd.slice(1).join(':'), el.dataset.binWhat);
+      return;
+    }
+    if((el = ev.target.closest('[data-bin-restore]'))){ var br = el.dataset.binRestore.split(':'); restoreFromBin(br[0], br.slice(1).join(':')); return; }
+    if((el = ev.target.closest('[data-bin-forever]'))){ var bf = el.dataset.binForever.split(':'); deleteForever(bf[0], bf.slice(1).join(':')); return; }
+  }, true);
+  document.addEventListener('change', function(ev){
+    if(ev.target.id==='bin-f-kind'){ binFilter.kind = ev.target.value; renderRecycleBin(); }
+  });
+  document.addEventListener('input', function(ev){
+    if(ev.target.id==='bin-f-q'){
+      binFilter.q = ev.target.value;
+      var pos = ev.target.selectionStart;
+      renderRecycleBin();
+      var f = document.getElementById('bin-f-q'); if(f){ f.focus(); try { f.setSelectionRange(pos, pos); } catch(e){} }
+    }
+  });
 
   // Saves are queued so two quick edits can never race each other.
   var sbSaveChain = Promise.resolve();
@@ -1683,11 +1873,11 @@ window.__ledgerMain = function(){
     if(ACCESS.scope==='account'){
       return view==='overview' || view==='customers' || view==='paymentlog' || view==='search' || view==='statement' ||
         view==='account-Deia' || view==='notfinished-Deia' || view==='extworker-Deia' || view==='officeexp-Deia' ||
-        view==='problems' || view==='agreements' || view==='tasks';
+        view==='problems' || view==='agreements' || view==='tasks' || view==='recyclebin';
     }
     if(ACCESS.scope==='external-only'){
       return view==='extworker-Michy' || view==='extworker-Deia' || view==='extworker-Ayman' ||
-        view==='officeexp-Michy' || view==='officeexp-Deia' || view==='officeexp-Ayman';
+        view==='officeexp-Michy' || view==='officeexp-Deia' || view==='officeexp-Ayman' || view==='recyclebin';
     }
     return false;
   }
@@ -1783,6 +1973,10 @@ window.__ledgerMain = function(){
   var extwReasonFilter = "all"; // "all" | a specific reason string — External Account tabs only
   var officeExpPeriodFilter = "all"; // "all" | "week" | "month" | "year" — Office Expenses tabs only
   var officeExpReasonFilter = "all"; // "all" | a specific category string — Office Expenses tabs only
+  var officeExpPayeeFilter = "all";  // "all" | a specific "Paid to" name — Office Expenses tabs only
+  var officeExpCurFilter = "all";    // "all" | a currency code — Office Expenses tabs only
+  var officeExpFrom = "", officeExpTo = ""; // custom date range (overrides the period buttons when set)
+  var OFFICE_CURRENCIES = ['ILS','USD','RMB','USDT','BTC','EUR','JOD','RUB'];
 
   // ---------- utils ----------
   function fmt(n){
@@ -2839,7 +3033,7 @@ window.__ledgerMain = function(){
         '<td>'+detail+(p.description?'<div class="wf-cellnote">'+esc(p.description)+'</div>':'')+(lastRemark?'<div class="wf-cellnote">💬 '+fmtShort(lastRemark.date)+': '+esc(lastRemark.text)+'</div>':'')+'</td>'+
         '<td class="num">'+money+'</td>'+
         '<td>'+((p.status||'open')==='open' ? '<span class="pill warn">Open</span>' : '<span class="pill good">Resolved '+(p.resolvedAt?fmtShort(p.resolvedAt):'')+'</span>')+'</td>'+
-        '<td style="white-space:nowrap;"><button class="btn small" data-wf-edit-problem="'+p.id+'">Open</button></td>'+
+        '<td style="white-space:nowrap;"><button class="btn small" data-wf-edit-problem="'+p.id+'">Edit</button> <button class="btn small ghost danger" data-bin-del="problems:'+p.id+'" data-bin-what="this problem record">Remove</button></td>'+
       '</tr>';
     }).join('');
     root.innerHTML = cards + filters +
@@ -2937,10 +3131,7 @@ window.__ledgerMain = function(){
     document.getElementById('wp-cancel').addEventListener('click', closeModal);
     document.getElementById('wf-overlay').addEventListener('click', function(e){ if(e.target.id==='wf-overlay') closeModal(); });
     if(!isNew) document.getElementById('wp-delete').addEventListener('click', function(){
-      openConfirmModal('Delete this problem record for '+(p.customer||'')+'?', function(){
-        state.problems = state.problems.filter(function(x){ return x.id!==p.id; });
-        renderView(currentView); persist('Problem deleted.');
-      });
+      confirmMoveToBin('problems', p.id, 'this problem record for '+(p.customer||''));
     });
     var refundBtn = document.getElementById('wp-refund');
     if(refundBtn) refundBtn.addEventListener('click', function(){
@@ -2998,7 +3189,7 @@ window.__ledgerMain = function(){
         '<div style="display:flex; justify-content:space-between; gap:10px; align-items:flex-start;">'+
           '<div><div style="font-weight:700; font-size:15px;">'+esc(a.customer)+' <span class="pill" style="background:'+(ACCOUNT_COLOR[a.account]||'#888')+'22;color:'+(ACCOUNT_COLOR[a.account]||'#888')+'">'+esc(a.account)+'</span> '+status+'</div>'+
           '<div class="wf-cellnote">'+esc(a.title||'')+((a.validFrom||a.validTo)?' · valid '+(a.validFrom?fmtDate(a.validFrom):'…')+' → '+(a.validTo?fmtDate(a.validTo):'open-ended'):'')+'</div></div>'+
-          '<button class="btn small" data-wf-edit-agreement="'+a.id+'">Edit</button>'+
+          '<span style="white-space:nowrap;"><button class="btn small" data-wf-edit-agreement="'+a.id+'">Edit</button> <button class="btn small ghost danger" data-bin-del="agreements:'+a.id+'" data-bin-what="this agreement">Remove</button></span>'+
         '</div>'+
         prices+
         (a.terms ? '<div style="white-space:pre-wrap; font-size:13px; margin-top:8px;">'+esc(a.terms)+'</div>' : '')+
@@ -3042,7 +3233,7 @@ window.__ledgerMain = function(){
     document.getElementById('wa-cancel').addEventListener('click', closeModal);
     document.getElementById('wf-overlay').addEventListener('click', function(e){ if(e.target.id==='wf-overlay') closeModal(); });
     if(!isNew) document.getElementById('wa-delete').addEventListener('click', function(){
-      openConfirmModal('Delete the agreement with '+a.customer+'?', function(){ state.agreements = state.agreements.filter(function(x){ return x.id!==a.id; }); renderView(currentView); persist('Agreement deleted.'); });
+      confirmMoveToBin('agreements', a.id, 'the agreement with '+a.customer);
     });
     document.getElementById('wf-agreement-form').addEventListener('submit', function(e){
       e.preventDefault();
@@ -3090,7 +3281,7 @@ window.__ledgerMain = function(){
           return '<label class="wf-task'+(t.done?' done':'')+'"><input type="checkbox" data-wf-task-toggle="'+t.id+'" '+(t.done?'checked':'')+'>'+
             '<span style="flex:1;"><span class="wf-task-title">'+esc(t.title)+'</span>'+
             '<span class="wf-cellnote">'+[t.account ? esc(t.account) : '', t.due ? ((overdue?'<b style="color:var(--danger)">overdue · </b>':'')+'due '+fmtShort(t.due)) : '', t.note ? esc(t.note) : ''].filter(Boolean).join(' · ')+'</span></span>'+
-            '<button type="button" class="btn small ghost" data-wf-edit-task="'+t.id+'">Edit</button></label>';
+            '<button type="button" class="btn small ghost" data-wf-edit-task="'+t.id+'">Edit</button> <button type="button" class="btn small ghost danger" data-bin-del="tasks:'+t.id+'" data-bin-what="this task">Remove</button></label>';
         }).join('') : '<div class="muted" style="font-size:13px; padding:6px 0;">'+(all.length?'All done ✓':'No tasks.')+'</div>')+
       '</div>';
     }).join('');
@@ -3125,7 +3316,7 @@ window.__ledgerMain = function(){
     document.getElementById('wt-cancel').addEventListener('click', closeModal);
     document.getElementById('wf-overlay').addEventListener('click', function(e){ if(e.target.id==='wf-overlay') closeModal(); });
     if(!isNew) document.getElementById('wt-delete').addEventListener('click', function(){
-      state.tasks = state.tasks.filter(function(x){ return x.id!==t.id; }); closeModal(); renderView(currentView); persist('Task deleted.');
+      closeModal(); confirmMoveToBin('tasks', t.id, 'this task');
     });
     document.getElementById('wf-task-form').addEventListener('submit', function(e){
       e.preventDefault();
@@ -3220,7 +3411,7 @@ window.__ledgerMain = function(){
       return '<tr><td>'+fmtDate(t.date)+'</td><td>'+esc(acctName[t.bankId]||t.bankId)+'</td><td>'+esc(t.description||'')+(t.ref?'<div class="wf-cellnote">'+esc(t.ref)+'</div>':'')+'</td>'+
         '<td class="num" style="color:'+(t.amount<0?'var(--danger)':'var(--good)')+'">'+(t.amount>0?'+':'')+fmt(t.amount)+'</td>'+
         '<td>'+(t.source==='import'?'<span class="pill">imported</span>':'')+'</td>'+
-        '<td><button class="btn small ghost danger" data-bank-del="'+t.id+'">Remove</button></td></tr>';
+        '<td style="white-space:nowrap;"><button class="btn small ghost" data-bank-tx-edit="'+t.id+'">Edit</button> <button class="btn small ghost danger" data-bank-del="'+t.id+'">Remove</button></td></tr>';
     }).join('');
     root.innerHTML =
       '<div class="grid-cards">'+cards+'<div class="card" style="display:flex; align-items:center; justify-content:center;"><button class="btn ghost" data-bank-newacct>+ Add another bank account</button></div></div>'+
@@ -3233,25 +3424,30 @@ window.__ledgerMain = function(){
     document.getElementById('bank-f-acct').addEventListener('change', function(e){ bankFilter.acct = e.target.value; renderBanks(); });
     document.getElementById('bank-f-month').addEventListener('change', function(e){ bankFilter.month = e.target.value; renderBanks(); });
   }
-  function openBankEntryModal(acctId){
-    var a = bank.accounts.find(function(x){ return x.id===acctId; });
+  function openBankEntryModal(acctId, txId){
+    var tx = txId ? bank.tx.find(function(x){ return x.id===txId; }) : null;
+    if(tx) acctId = tx.bankId;
+    var a = bank.accounts.find(function(x){ return x.id===acctId; }) || { id:acctId, name:acctId, currency:'' };
+    var dir = tx ? (Number(tx.amount) < 0 ? 'out' : 'in') : 'in';
     var root = document.getElementById('modal-root');
-    root.innerHTML = '<div class="overlay" id="wf-overlay"><div class="modal"><h3>'+esc(a.name)+' — new entry</h3><div class="modal-sub">Amounts in '+esc(a.currency)+'.</div>'+
-      '<form id="bank-entry-form"><div class="seg" id="bank-dir" style="margin-bottom:14px;"><button type="button" class="active" data-dir="in">Money in</button><button type="button" data-dir="out">Money out</button></div>'+
-      '<div class="wf-grid2"><div class="field"><label>Amount</label><input type="number" step="0.01" id="be-amount" required></div><div class="field"><label>Date</label><input type="date" id="be-date" value="'+todayISO()+'"></div></div>'+
-      '<div class="field"><label>Description</label><input id="be-desc" placeholder="e.g. Transfer from customer 561, NASA payment"></div>'+
-      '<div class="field"><label>Reference (optional)</label><input id="be-ref"></div>'+
-      '<div class="modal-actions"><button type="button" class="btn ghost" id="be-cancel">Cancel</button><button type="submit" class="btn primary">Save</button></div></form></div></div>';
-    var dir = 'in';
+    root.innerHTML = '<div class="overlay" id="wf-overlay"><div class="modal"><h3>'+esc(a.name)+' — '+(tx?'edit entry':'new entry')+'</h3><div class="modal-sub">Amounts in '+esc(a.currency)+'.</div>'+
+      '<form id="bank-entry-form"><div class="seg" id="bank-dir" style="margin-bottom:14px;"><button type="button" class="'+(dir==='in'?'active':'')+'" data-dir="in">Money in</button><button type="button" class="'+(dir==='out'?'active':'')+'" data-dir="out">Money out</button></div>'+
+      '<div class="wf-grid2"><div class="field"><label>Amount</label><input type="number" step="0.01" id="be-amount" value="'+(tx?esc(Math.abs(Number(tx.amount)||0)):'')+'" required></div><div class="field"><label>Date</label><input type="date" id="be-date" value="'+esc(tx?(tx.date||todayISO()):todayISO())+'"></div></div>'+
+      '<div class="field"><label>Description</label><input id="be-desc" value="'+(tx?esc(tx.description||''):'')+'" placeholder="e.g. Transfer from customer 561, NASA payment"></div>'+
+      '<div class="field"><label>Reference (optional)</label><input id="be-ref" value="'+(tx?esc(tx.ref||''):'')+'"></div>'+
+      '<div class="modal-actions">'+(tx?'<button type="button" class="btn ghost danger" id="be-delete">Remove</button>':'')+'<span style="flex:1"></span><button type="button" class="btn ghost" id="be-cancel">Cancel</button><button type="submit" class="btn primary">Save</button></div></form></div></div>';
+    if(tx) document.getElementById('be-delete').addEventListener('click', function(){ closeModal(); confirmMoveToBin('bankTx', tx.id, 'this bank movement'); });
     document.getElementById('bank-dir').addEventListener('click', function(e){ var b = e.target.closest('button[data-dir]'); if(!b) return; dir = b.dataset.dir; this.querySelectorAll('button').forEach(function(x){ x.classList.toggle('active', x===b); }); });
     document.getElementById('be-cancel').addEventListener('click', closeModal);
     document.getElementById('bank-entry-form').addEventListener('submit', function(e){
       e.preventDefault();
       var amt = Math.abs(parseFloat(document.getElementById('be-amount').value)||0);
       if(!amt){ toast('Enter an amount.', true); return; }
-      bank.tx.push({ id:uid(), bankId:acctId, date:document.getElementById('be-date').value||todayISO(), amount: dir==='in'?amt:-amt,
-        description:document.getElementById('be-desc').value.trim(), ref:document.getElementById('be-ref').value.trim(), source:'manual', seq:Date.now() });
-      closeModal(); renderBanks(); saveBank('Entry saved.');
+      var fields = { date:document.getElementById('be-date').value||todayISO(), amount: dir==='in'?amt:-amt,
+        description:document.getElementById('be-desc').value.trim(), ref:document.getElementById('be-ref').value.trim() };
+      if(tx){ Object.assign(tx, fields); }
+      else bank.tx.push(Object.assign({ id:uid(), bankId:acctId, source:'manual', seq:Date.now() }, fields));
+      closeModal(); renderBanks(); saveBank(tx ? 'Entry updated.' : 'Entry saved.');
     });
   }
   function openBankAccountModal(acctId){
@@ -3377,10 +3573,11 @@ window.__ledgerMain = function(){
       if((el = e.target.closest('[data-bank-add]'))){ openBankEntryModal(el.dataset.bankAdd); return; }
       if((el = e.target.closest('[data-bank-import]'))){ openBankImportModal(el.dataset.bankImport); return; }
       if((el = e.target.closest('[data-bank-edit]'))){ openBankAccountModal(el.dataset.bankEdit); return; }
+      if((el = e.target.closest('[data-bank-tx-edit]'))){ openBankEntryModal(null, el.dataset.bankTxEdit); return; }
       if((el = e.target.closest('[data-bank-newacct]'))){ openBankAccountModal(null); return; }
       if((el = e.target.closest('[data-bank-del]'))){
         var id = el.dataset.bankDel;
-        openConfirmModal('Remove this bank movement?', function(){ bank.tx = bank.tx.filter(function(t){ return t.id!==id; }); renderBanks(); saveBank('Movement removed.'); });
+        confirmMoveToBin('bankTx', id, 'this bank movement');
         return;
       }
     }
@@ -3672,7 +3869,7 @@ window.__ledgerMain = function(){
         '<td>'+esc(e.purpose||'')+(e.note?'<div class="wf-cellnote">'+esc(e.note)+'</div>':'')+'</td>'+
         '<td><span class="pill">'+esc(e.category||'Other')+'</span>'+(e.method?' <span class="muted" style="font-size:11.5px;">'+esc(PRIV_METHODS[e.method]||e.method)+'</span>':'')+'</td>'+
         '<td class="num" style="color:'+(e.dir==='in'?'var(--good)':'var(--ink)')+'; white-space:nowrap;">'+(e.dir==='in'?'+ ':'− ')+fmt(e.amount)+' <span class="muted" style="font-size:11px;">'+esc(e.currency||'ILS')+'</span></td>'+
-        '<td><button class="btn small ghost" data-priv-edit="'+e.id+'">Edit</button></td></tr>';
+        '<td style="white-space:nowrap;"><button class="btn small ghost" data-priv-edit="'+e.id+'">Edit</button> <button class="btn small ghost danger" data-bin-del="privEntries:'+e.id+'" data-bin-what="this entry">Remove</button></td></tr>';
     }).join('');
     root.innerHTML =
       '<div class="grid-cards">'+cards+'</div>'+
@@ -3712,7 +3909,7 @@ window.__ledgerMain = function(){
     document.getElementById('pm-cancel').addEventListener('click', closeModal);
     document.getElementById('wf-overlay').addEventListener('click', function(ev){ if(ev.target.id==='wf-overlay') closeModal(); });
     if(!isNew) document.getElementById('pm-delete').addEventListener('click', function(){
-      openConfirmModal('Delete this entry ('+e.person+', '+fmt(e.amount)+' '+(e.currency||'')+')?', function(){ priv.entries = priv.entries.filter(function(x){ return x.id!==e.id; }); renderMyMoney(); savePriv('Entry deleted.'); });
+      closeModal(); confirmMoveToBin('privEntries', e.id, 'this entry ('+e.person+', '+fmt(e.amount)+' '+(e.currency||'')+')');
     });
     document.getElementById('priv-form').addEventListener('submit', function(ev){
       ev.preventDefault();
@@ -3907,12 +4104,13 @@ window.__ledgerMain = function(){
       'notfinished-Michy':'Michy · Not Finish File', 'notfinished-Deia':'Deia · Not Finish File', 'notfinished-Ayman':'Ayman · Not Finish File',
       'extworker-Michy':'Michy · External Account', 'extworker-Deia':'Deia · External Account', 'extworker-Ayman':'Ayman · External Account',
       'officeexp-Michy':'Michy · Office Expenses', 'officeexp-Deia':'Deia · Office Expenses', 'officeexp-Ayman':'Ayman · Office Expenses',
-      customers:'Customers', paymentlog:'Payment Log', statement:'Customer Statement', backups:'Backups', problems:'Problems', agreements:'Agreements', tasks:'Tasks', banks:'Banks', mymoney:'My Money' };
+      customers:'Customers', paymentlog:'Payment Log', statement:'Customer Statement', backups:'Backups', problems:'Problems', agreements:'Agreements', tasks:'Tasks', banks:'Banks', mymoney:'My Money', recyclebin:'Recycle Bin' };
     document.getElementById('pagetitle').textContent = titles[view] || view;
     var metas = {
       overview:'All three NASA accounts, combined',
       customers:'Balances and credit limits across every account',
       paymentlog:'Full history of logged payments',
+      recyclebin:'Everything removed from the ledger — restore it to where it was, or delete it forever',
       'notfinished-Michy':'2026 files with no invoice sent yet — excluded from the NASA debt totals until invoiced',
       'notfinished-Deia':'2026 files with no invoice sent yet — excluded from the NASA debt totals until invoiced',
       'notfinished-Ayman':'2026 files with no invoice sent yet — excluded from the NASA debt totals until invoiced',
@@ -3935,7 +4133,7 @@ window.__ledgerMain = function(){
     // The global "+ Log Payment" button opens the customer/NASA payment modal —
     // it doesn't apply on the External Account or Office Expenses pages, which
     // have their own "+ Log" buttons instead.
-    document.getElementById('btn-log-payment').style.display = (view.indexOf('extworker-')===0 || view.indexOf('officeexp-')===0 || view==='backups' || view==='banks' || view==='mymoney' || view==='tasks' || view==='agreements' || view==='problems') ? 'none' : '';
+    document.getElementById('btn-log-payment').style.display = (view.indexOf('extworker-')===0 || view.indexOf('officeexp-')===0 || view==='backups' || view==='banks' || view==='mymoney' || view==='tasks' || view==='agreements' || view==='problems' || view==='recyclebin') ? 'none' : '';
   }
 
   document.getElementById('mainnav').addEventListener('click', function(e){
@@ -4288,10 +4486,13 @@ window.__ledgerMain = function(){
   function renderOfficeExpenses(account){
     var root = document.getElementById('view-officeexp-'+account);
     var full = (state.officeExpenses||[]).filter(function(p){ return p.account===account; });
-
-    var reasonSet = {};
-    full.forEach(function(p){ if(p.reason) reasonSet[p.reason.trim()] = true; });
-    var reasons = Object.keys(reasonSet).sort(function(a,b){ return a.localeCompare(b); });
+    function cur(p){ return (p.currency||'ILS').toUpperCase(); }
+    function uniq(fn){ var s = {}; full.forEach(function(p){ var v = String(fn(p)||'').trim(); if(v) s[v] = true; }); return Object.keys(s).sort(function(a,b){ return a.localeCompare(b); }); }
+    // Dropdowns always list every value ever logged for this account, whatever
+    // filter is on, so picking one never makes the others disappear.
+    var reasons = uniq(function(p){ return p.reason; });
+    var payees = uniq(function(p){ return p.payee; });
+    var currencies = uniq(cur);
 
     var now = new Date();
     var dow = now.getDay();
@@ -4301,16 +4502,21 @@ window.__ledgerMain = function(){
     var weekStartStr = monday.getFullYear()+'-'+pad2(monday.getMonth()+1)+'-'+pad2(monday.getDate());
     var monthStartStr = now.getFullYear()+'-'+pad2(now.getMonth()+1)+'-01';
     var yearStartStr = now.getFullYear()+'-01-01';
-    var periodStart = officeExpPeriodFilter==='week' ? weekStartStr : officeExpPeriodFilter==='month' ? monthStartStr : officeExpPeriodFilter==='year' ? yearStartStr : null;
+    var useRange = !!(officeExpFrom || officeExpTo);
+    var periodStart = useRange ? null : (officeExpPeriodFilter==='week' ? weekStartStr : officeExpPeriodFilter==='month' ? monthStartStr : officeExpPeriodFilter==='year' ? yearStartStr : null);
 
     var list = full.filter(function(p){
       if(periodStart && !(p.date >= periodStart)) return false;
+      if(officeExpFrom && (p.date||'') < officeExpFrom) return false;
+      if(officeExpTo && (p.date||'') > officeExpTo) return false;
       if(officeExpReasonFilter!=='all' && (p.reason||'').trim()!==officeExpReasonFilter) return false;
+      if(officeExpPayeeFilter!=='all' && (p.payee||'').trim()!==officeExpPayeeFilter) return false;
+      if(officeExpCurFilter!=='all' && cur(p)!==officeExpCurFilter) return false;
       return true;
     });
     if(searchTerm){
       list = list.filter(function(p){
-        return ((p.reason||'')+' '+(p.payee||'')).toLowerCase().indexOf(searchTerm)>-1;
+        return ((p.reason||'')+' '+(p.payee||'')+' '+cur(p)).toLowerCase().indexOf(searchTerm)>-1;
       });
     }
     list = list.slice().sort(function(a,b){ return (b.date||'').localeCompare(a.date||''); });
@@ -4318,38 +4524,82 @@ window.__ledgerMain = function(){
     // Missing `paid` on an entry means it predates this field — treat it as
     // already paid rather than suddenly flagging old, settled entries as owing.
     function isPaidNow(p){ return p.paid!==false && isPaymentEffective(p); }
-    var paidTotal = list.reduce(function(a,p){ return isPaidNow(p) ? a+(Number(p.amount)||0) : a; }, 0);
-    var unpaidTotal = list.reduce(function(a,p){ return !isPaidNow(p) ? a+(Number(p.amount)||0) : a; }, 0);
+    // Totals are kept per currency: amounts in different currencies are never added together.
+    function totalsByCur(arr, pred){ var m = {}; arr.forEach(function(p){ if(pred && !pred(p)) return; var c = cur(p); m[c] = (m[c]||0) + (Number(p.amount)||0); }); return m; }
+    function curOrder(m){ return Object.keys(m).sort(function(a,b){ var ia = OFFICE_CURRENCIES.indexOf(a), ib = OFFICE_CURRENCIES.indexOf(b); return (ia<0?99:ia)-(ib<0?99:ib) || a.localeCompare(b); }); }
+    function curLines(m, big){
+      var ks = curOrder(m);
+      if(!ks.length) return big ? '0' : '—';
+      return ks.map(function(c){ return fmt(m[c])+' <span style="font-size:'+(big?'0.45em':'11px')+'; opacity:.75;">'+esc(c)+'</span>'; }).join(big?'<br>':' · ');
+    }
+    var paidByCur = totalsByCur(list, isPaidNow);
+    var unpaidByCur = totalsByCur(list, function(p){ return !isPaidNow(p); });
     var paidCount = list.filter(isPaidNow).length;
-    var unpaidCount = list.filter(function(p){ return !isPaidNow(p); }).length;
+    var unpaidCount = list.length - paidCount;
 
     var periodLabels = { all:'All time', week:'This week', month:'This month', year:'This year' };
     var periodBtns = ['all','week','month','year'].map(function(k){
-      return '<button type="button" data-officeexp-period="'+k+'" class="'+(officeExpPeriodFilter===k?'active':'')+'">'+periodLabels[k]+'</button>';
+      return '<button type="button" data-officeexp-period="'+k+'" class="'+(!useRange && officeExpPeriodFilter===k?'active':'')+'">'+periodLabels[k]+'</button>';
     }).join('');
-    var reasonOptions = '<option value="all">All categories</option>'+reasons.map(function(r){
-      return '<option value="'+esc(r)+'" '+(officeExpReasonFilter===r?'selected':'')+'>'+esc(r)+'</option>';
-    }).join('');
+    function opts(values, current, allLabel){
+      return '<option value="all">'+allLabel+'</option>'+values.map(function(v){ return '<option value="'+esc(v)+'" '+(current===v?'selected':'')+'>'+esc(v)+'</option>'; }).join('');
+    }
+    var filtersOn = officeExpPeriodFilter!=='all' || useRange || officeExpReasonFilter!=='all' || officeExpPayeeFilter!=='all' || officeExpCurFilter!=='all';
+    var selStyle = 'class="wf-select" style="max-width:200px;"';
+
+    // Breakdown: what each category / each person cost, for whatever filter is on.
+    function breakdown(field, title, pickKey){
+      var groups = {};
+      list.forEach(function(p){
+        var k = String(p[field]||'').trim() || '—';
+        var g = groups[k] = groups[k] || { n:0, paid:{}, owed:{} };
+        g.n++;
+        var bucket = isPaidNow(p) ? g.paid : g.owed, c = cur(p);
+        bucket[c] = (bucket[c]||0) + (Number(p.amount)||0);
+      });
+      var keys = Object.keys(groups).sort(function(a,b){
+        var sa = 0, sb = 0; Object.keys(groups[a].paid).forEach(function(c){ sa += Math.abs(groups[a].paid[c]); }); Object.keys(groups[b].paid).forEach(function(c){ sb += Math.abs(groups[b].paid[c]); });
+        return sb - sa || a.localeCompare(b);
+      });
+      var body = keys.length ? keys.map(function(k){
+        var g = groups[k];
+        return '<tr><td>'+(k==='—' ? '—' : '<a href="#" data-officeexp-pick="'+pickKey+':'+esc(k)+'" style="color:inherit; text-decoration:underline; text-decoration-color:var(--border);">'+esc(k)+'</a>')+'</td>'+
+          '<td class="num">'+g.n+'</td><td class="num row-neg" style="white-space:nowrap;">'+curLines(g.paid)+'</td>'+
+          '<td class="num" style="white-space:nowrap; color:var(--warn);">'+(Object.keys(g.owed).length ? curLines(g.owed) : '—')+'</td></tr>';
+      }).join('') : '<tr><td colspan="4" class="empty">Nothing in this filter.</td></tr>';
+      return '<div class="table-wrap" style="flex:1 1 340px; min-width:0;"><table style="min-width:0;"><thead><tr><th>'+title+'</th><th class="num">Entries</th><th class="num">Paid</th><th class="num">Still owed</th></tr></thead><tbody>'+body+'</tbody></table></div>';
+    }
 
     var rows = list.length ? list.map(function(p){
-      return '<tr><td>'+fmtDate(p.date)+'</td><td class="num row-neg">'+fmt(p.amount)+paymentBadges(p)+'</td>'+
+      return '<tr><td>'+fmtDate(p.date)+'</td><td class="num row-neg" style="white-space:nowrap;">'+fmt(p.amount)+' <span class="muted" style="font-size:11px;">'+esc(cur(p))+'</span>'+paymentBadges(p)+'</td>'+
         '<td style="text-align:center;"><label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">'+
           '<input type="checkbox" class="officeexp-paid-cb" data-officeexp-paid="'+p.id+'" '+(p.paid!==false?'checked':'')+'>'+
           '<span class="pill '+(p.paid!==false?'good':'warn')+'">'+(p.paid!==false?'Paid':'Need to pay')+'</span>'+
         '</label></td>'+
         '<td>'+esc(p.payee||'—')+'</td><td>'+esc(p.reason||'—')+'</td>'+
-        '<td><button class="btn small ghost" data-edit-officeexp="'+p.id+'">Edit</button> <button class="btn small ghost danger" data-del-officeexp="'+p.id+'">Remove</button></td></tr>';
-    }).join('') : '<tr><td colspan="6" class="empty">No office expenses match'+(officeExpPeriodFilter!=='all'||officeExpReasonFilter!=='all'?' these filters':' yet for '+account)+'.</td></tr>';
+        '<td style="white-space:nowrap;"><button class="btn small ghost" data-edit-officeexp="'+p.id+'">Edit</button> <button class="btn small ghost danger" data-del-officeexp="'+p.id+'">Remove</button></td></tr>';
+    }).join('') : '<tr><td colspan="6" class="empty">No office expenses match'+(filtersOn?' these filters':' yet for '+account)+'.</td></tr>';
 
     root.innerHTML =
       '<div class="grid-cards">'+
-        '<div class="card accent-'+account+'"><div class="card-label">Actually paid</div><div class="card-value row-neg">'+fmt(paidTotal)+'</div><div class="card-sub">'+paidCount+' of '+list.length+' entries · tracked separately, not subtracted from '+account+' profit</div></div>'+
-        '<div class="card accent-'+account+'"><div class="card-label">Need to Be Paid</div><div class="card-value" style="color:var(--warn);">'+fmt(unpaidTotal)+'</div><div class="card-sub">'+unpaidCount+' of '+list.length+' entries still owed</div></div>'+
+        '<div class="card accent-'+account+'"><div class="card-label">Actually paid</div><div class="card-value row-neg">'+curLines(paidByCur, true)+'</div><div class="card-sub">'+paidCount+' of '+list.length+' entries · tracked separately, not subtracted from '+account+' profit</div></div>'+
+        '<div class="card accent-'+account+'"><div class="card-label">Need to Be Paid</div><div class="card-value" style="color:var(--warn);">'+curLines(unpaidByCur, true)+'</div><div class="card-sub">'+unpaidCount+' of '+list.length+' entries still owed</div></div>'+
       '</div>'+
       '<div class="section"><div class="section-head"><h2>Office Expenses — '+account+'</h2><button class="btn small primary" data-open-officeexp-pay="'+account+'">+ Log Office Expense</button></div>'+
-        '<div class="table-wrap" style="padding:14px 16px; margin-bottom:14px; display:flex; gap:12px; align-items:center; flex-wrap:wrap;">'+
-          '<div class="seg" style="max-width:380px;" id="officeexp-period-seg">'+periodBtns+'</div>'+
-          '<select id="officeexp-reason-filter" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--ink); max-width:200px;">'+reasonOptions+'</select>'+
+        '<div class="table-wrap" style="padding:14px 16px; margin-bottom:14px;">'+
+          '<div class="seg" style="max-width:380px; margin-bottom:12px;" id="officeexp-period-seg">'+periodBtns+'</div>'+
+          '<div class="mm-filters" style="margin-bottom:0;">'+
+            '<label class="mm-f">Category<select id="officeexp-reason-filter" '+selStyle+'>'+opts(reasons, officeExpReasonFilter, 'All categories')+'</select></label>'+
+            '<label class="mm-f">Paid to<select id="officeexp-payee-filter" '+selStyle+'>'+opts(payees, officeExpPayeeFilter, 'Everyone')+'</select></label>'+
+            '<label class="mm-f">Currency<select id="officeexp-cur-filter" '+selStyle+'>'+opts(currencies, officeExpCurFilter, 'All currencies')+'</select></label>'+
+            '<label class="mm-f">From<input type="date" id="officeexp-from" value="'+esc(officeExpFrom)+'"></label>'+
+            '<label class="mm-f">To<input type="date" id="officeexp-to" value="'+esc(officeExpTo)+'"></label>'+
+            (filtersOn ? '<button class="btn small ghost" data-officeexp-clear>Clear filters</button>' : '')+
+          '</div>'+
+        '</div>'+
+        '<div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:14px;">'+
+          breakdown('reason', 'By category', 'reason')+
+          breakdown('payee', 'By paid to', 'payee')+
         '</div>'+
         '<div class="table-wrap"><table><thead><tr><th>Date</th><th class="num">Amount</th><th>Status</th><th>Paid to</th><th>Category</th><th></th></tr></thead>'+
         '<tbody>'+rows+'</tbody></table></div></div>';
@@ -4689,6 +4939,7 @@ function renderView(view){
     else if(view==='customers') renderCustomers();
     else if(view==='paymentlog') renderPaymentLog();
     else if(view==='backups') renderBackups();
+    else if(view==='recyclebin') renderRecycleBin();
     else if(view==='problems') renderProblems();
     else if(view==='agreements') renderAgreements();
     else if(view==='tasks') renderTasks();
@@ -4721,6 +4972,7 @@ function renderView(view){
     var officeExpPeriodBtn = e.target.closest('[data-officeexp-period]');
     if(officeExpPeriodBtn){
       officeExpPeriodFilter = officeExpPeriodBtn.dataset.officeexpPeriod;
+      officeExpFrom = ''; officeExpTo = ''; // a period button replaces any custom date range
       renderView(currentView);
       return;
     }
@@ -4807,43 +5059,25 @@ function renderView(view){
     if(delBtn){
       var dp = delBtn.dataset.del.split(':');
       var type = dp[0], id = dp.slice(1).join(':');
-      openConfirmModal('Remove this logged payment? This cannot be undone.', function(){
-        if(type==='customer'){ state.customerPayments = state.customerPayments.filter(function(p){ return p.id!==id; }); sbDeletePaymentRow('customer_payments', id); }
-        else { state.nasaPayments = state.nasaPayments.filter(function(p){ return p.id!==id; }); sbDeletePaymentRow('nasa_payments', id); }
-        renderView(currentView);
-        persist('Payment removed.');
-      });
+      confirmMoveToBin(type==='customer' ? 'customerPayments' : 'nasaPayments', id, 'this payment');
       return;
     }
     var delNasa = e.target.closest('[data-del-nasa]');
     if(delNasa){
       var delNasaId = delNasa.dataset.delNasa;
-      openConfirmModal('Remove this NASA payment? This cannot be undone.', function(){
-        state.nasaPayments = state.nasaPayments.filter(function(p){ return p.id!==delNasaId; });
-        sbDeletePaymentRow('nasa_payments', delNasaId);
-        renderView(currentView);
-        persist('Payment removed.');
-      });
+      confirmMoveToBin('nasaPayments', delNasaId, 'this NASA payment');
       return;
     }
     var delExtw = e.target.closest('[data-del-extw]');
     if(delExtw){
       var delExtwId = delExtw.dataset.delExtw;
-      openConfirmModal('Remove this external worker payment? This cannot be undone.', function(){
-        state.externalWorkerPayments = state.externalWorkerPayments.filter(function(p){ return p.id!==delExtwId; });
-        renderView(currentView);
-        persist('Payment removed.');
-      });
+      confirmMoveToBin('externalWorkerPayments', delExtwId, 'this payment');
       return;
     }
     var delOfficeExp = e.target.closest('[data-del-officeexp]');
     if(delOfficeExp){
       var delOfficeExpId = delOfficeExp.dataset.delOfficeexp;
-      openConfirmModal('Remove this office expense? This cannot be undone.', function(){
-        state.officeExpenses = (state.officeExpenses||[]).filter(function(p){ return p.id!==delOfficeExpId; });
-        renderView(currentView);
-        persist('Expense removed.');
-      });
+      confirmMoveToBin('officeExpenses', delOfficeExpId, 'this office expense');
       return;
     }
   });
@@ -4859,6 +5093,10 @@ function renderView(view){
       renderView(currentView);
       return;
     }
+    if(e.target.id==='officeexp-payee-filter'){ officeExpPayeeFilter = e.target.value; renderView(currentView); return; }
+    if(e.target.id==='officeexp-cur-filter'){ officeExpCurFilter = e.target.value; renderView(currentView); return; }
+    if(e.target.id==='officeexp-from'){ officeExpFrom = e.target.value; renderView(currentView); return; }
+    if(e.target.id==='officeexp-to'){ officeExpTo = e.target.value; renderView(currentView); return; }
     if(e.target.id==='statement-from'){ statementFrom = e.target.value; statementYear = "all"; renderCustomerStatement(statementCustomerAccount, statementCustomerName); return; }
     if(e.target.id==='statement-to'){ statementTo = e.target.value; statementYear = "all"; renderCustomerStatement(statementCustomerAccount, statementCustomerName); return; }
     if(e.target.classList.contains('release-date-input')){
@@ -5040,12 +5278,7 @@ function renderView(view){
     if(isEdit){
       document.getElementById('pf-delete').addEventListener('click', function(){
         closeModal();
-        openConfirmModal('Remove this logged payment? This cannot be undone.', function(){
-          if(type==='customer'){ state.customerPayments = state.customerPayments.filter(function(p){ return p.id!==editId; }); sbDeletePaymentRow('customer_payments', editId); }
-          else { state.nasaPayments = state.nasaPayments.filter(function(p){ return p.id!==editId; }); sbDeletePaymentRow('nasa_payments', editId); }
-          renderView(currentView);
-          persist('Payment removed.');
-        });
+        confirmMoveToBin(type==='customer' ? 'customerPayments' : 'nasaPayments', editId, 'this payment');
       });
     }
     document.getElementById('payment-form').addEventListener('submit', function(e){
@@ -5152,11 +5385,7 @@ function renderView(view){
     if(isEdit){
       document.getElementById('extw-delete').addEventListener('click', function(){
         closeModal();
-        openConfirmModal('Remove this external worker payment? This cannot be undone.', function(){
-          state.externalWorkerPayments = state.externalWorkerPayments.filter(function(p){ return p.id!==editId; });
-          renderView(currentView);
-          persist('Payment removed.');
-        });
+        confirmMoveToBin('externalWorkerPayments', editId, 'this payment');
       });
     }
     document.getElementById('extw-form').addEventListener('submit', function(e){
@@ -5191,6 +5420,11 @@ function renderView(view){
     var editRec = editId ? (state.officeExpenses||[]).find(function(x){ return x.id===editId; }) : null;
     var isEdit = !!editRec;
     if(isEdit) presetAccount = editRec.account;
+    // Currency list: the usual ones plus anything already used (type any other code, e.g. a crypto coin).
+    var officeCurs = OFFICE_CURRENCIES.slice();
+    (state.officeExpenses||[]).forEach(function(x){ var c = (x.currency||'').toUpperCase(); if(c && officeCurs.indexOf(c)===-1) officeCurs.push(c); });
+    var lastOfficeCur = 'ILS';
+    (state.officeExpenses||[]).slice().sort(function(a,b){ return (a.date||'').localeCompare(b.date||''); }).forEach(function(x){ if(x.currency) lastOfficeCur = x.currency.toUpperCase(); });
     var root = document.getElementById('modal-root');
     root.innerHTML =
       '<div class="overlay" id="officeexp-overlay">'+
@@ -5202,7 +5436,10 @@ function renderView(view){
               '<select id="officeexp-account" name="account">'+accessibleAccounts().map(function(a){ return '<option value="'+a+'" '+(a===presetAccount?'selected':'')+'>'+a+'</option>'; }).join('')+'</select>'+
             '</div>'+
             '<div class="field"><label for="officeexp-payee">Paid to</label><input type="text" id="officeexp-payee" name="payee" placeholder="e.g. employee name, electric company" value="'+(isEdit?esc(editRec.payee||''):'')+'" required></div>'+
-            '<div class="field"><label for="officeexp-amount">Amount</label><input type="number" step="0.01" id="officeexp-amount" name="amount" placeholder="0.00 (negative = reimbursement)" value="'+(isEdit?esc(editRec.amount):'')+'" required></div>'+
+            '<div class="wf-grid2">'+
+              '<div class="field"><label for="officeexp-amount">Amount</label><input type="number" step="0.01" id="officeexp-amount" name="amount" placeholder="0.00 (negative = reimbursement)" value="'+(isEdit?esc(editRec.amount):'')+'" required></div>'+
+              '<div class="field"><label for="officeexp-cur">Currency</label><input id="officeexp-cur" list="officeexp-curs" autocomplete="off" value="'+esc(isEdit ? (editRec.currency||'ILS') : lastOfficeCur)+'"><datalist id="officeexp-curs">'+officeCurs.map(function(c){ return '<option value="'+esc(c)+'">'; }).join('')+'</datalist></div>'+
+            '</div>'+
             methodFieldsHTML('officeexp')+
             '<div class="field"><label for="officeexp-date">Date</label><input type="date" id="officeexp-date" name="date" value="'+(isEdit?esc(editRec.date||todayISO()):todayISO())+'" required></div>'+
             '<div class="field"><label for="officeexp-reason">Category</label><input type="text" id="officeexp-reason" name="reason" placeholder="e.g. Salary, Water, Electricity, Taxes" value="'+(isEdit?esc(editRec.reason||''):'')+'" required></div>'+
@@ -5224,11 +5461,7 @@ function renderView(view){
     if(isEdit){
       document.getElementById('officeexp-delete').addEventListener('click', function(){
         closeModal();
-        openConfirmModal('Remove this office expense? This cannot be undone.', function(){
-          state.officeExpenses = (state.officeExpenses||[]).filter(function(p){ return p.id!==editId; });
-          renderView(currentView);
-          persist('Expense removed.');
-        });
+        confirmMoveToBin('officeExpenses', editId, 'this office expense');
       });
     }
     document.getElementById('officeexp-form').addEventListener('submit', function(e){
@@ -5245,11 +5478,12 @@ function renderView(view){
       var pm = readMethodFields('officeexp');
       if(pm.error){ toast(pm.error, true); return; }
       var paid = document.getElementById('officeexp-paid').checked;
+      var currency = (document.getElementById('officeexp-cur').value || 'ILS').trim().toUpperCase().slice(0,10) || 'ILS';
       state.officeExpenses = state.officeExpenses || [];
       if(isEdit){
-        editRec.account=account; editRec.amount=amount; editRec.date=date; editRec.payee=payee; editRec.reason=reason; editRec.paid=paid; editRec.method=pm.method; editRec.checkDate=pm.checkDate;
+        editRec.account=account; editRec.amount=amount; editRec.currency=currency; editRec.date=date; editRec.payee=payee; editRec.reason=reason; editRec.paid=paid; editRec.method=pm.method; editRec.checkDate=pm.checkDate;
       } else {
-        state.officeExpenses.push({ id:uid(), account:account, amount:amount, date:date, payee:payee, reason:reason, paid:paid, method:pm.method, checkDate:pm.checkDate });
+        state.officeExpenses.push({ id:uid(), account:account, amount:amount, currency:currency, date:date, payee:payee, reason:reason, paid:paid, method:pm.method, checkDate:pm.checkDate });
       }
       closeModal();
       renderView(currentView);
