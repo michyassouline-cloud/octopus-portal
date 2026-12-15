@@ -743,6 +743,20 @@ window.__ledgerMain = function(){
   }
 
 
+  // ---------- pop-up windows: only close on a real click on the background ----------
+  // A drag that starts inside a window (e.g. selecting text in a box) and ends
+  // on the dark background must not close it. The window closes only when the
+  // mouse was both pressed and released on the background itself.
+  var _downTarget = null;
+  document.addEventListener('mousedown', function(e){ _downTarget = e.target; }, true);
+  document.addEventListener('touchstart', function(e){ _downTarget = e.target; }, true);
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    var isBackdrop = t && t.classList && (t.classList.contains('overlay') || /-overlay$/.test(t.id || ''));
+    if(isBackdrop && _downTarget !== t){ e.stopPropagation(); e.preventDefault(); }
+    _downTarget = null;
+  }, true);
+
   // ---------- recycle bin ----------
   // Nothing is deleted straight away any more: a removed entry is moved here,
   // with a copy of exactly how it was, and can be put back where it came from.
