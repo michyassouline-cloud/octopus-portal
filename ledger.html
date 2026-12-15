@@ -3701,6 +3701,12 @@ window.__ledgerMain = function(){
     // typing straight through (26, then 1126, then 26112026 -> 26/11/2026).
     el.addEventListener('input', function(){
       var raw = NATIVE_VALUE.get.call(el);
+      // Only re-draw the slashes while typing at the END of the field. When
+      // someone edits a part in the middle (e.g. selects the day "16" and
+      // types "15"), leave the text exactly as typed -- re-drawing it from
+      // the digits would shift every number into the wrong place.
+      var caret = (typeof el.selectionStart === 'number') ? el.selectionStart : raw.length;
+      if(caret < raw.length){ el.style.borderColor = ''; return; }
       var formatted = autoSlashDate(raw);
       if(formatted !== raw){
         NATIVE_VALUE.set.call(el, formatted);
