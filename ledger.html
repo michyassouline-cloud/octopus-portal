@@ -811,7 +811,7 @@ window.__ledgerMain = function(){
     if(k==='customerPayments'){ parts = [x.customer, x.account, x.method]; amount = x.amount; }
     else if(k==='nasaPayments'){ parts = ['NASA', x.account, x.method]; amount = x.amount; }
     else if(k==='externalWorkerPayments'){ parts = [x.payee, x.reason, x.ref, x.account]; amount = x.amount; }
-    else if(k==='officeExpenses'){ parts = [x.payee, x.reason, x.account]; amount = x.amount; cur = x.currency || 'ILS'; }
+    else if(k==='officeExpenses'){ parts = [x.payee, x.reason, x.note, x.account]; amount = x.amount; cur = x.currency || 'ILS'; }
     else if(k==='problems'){ parts = [x.customer, x.type, x.account]; amount = x.amount || x.value || null; cur = x.currency || 'ILS'; }
     else if(k==='agreements'){ parts = [x.customer, x.title, x.account]; date = x.validFrom || ''; }
     else if(k==='tasks'){ parts = [x.title, x.account]; date = x.due || x.createdAt || ''; }
@@ -4516,7 +4516,7 @@ window.__ledgerMain = function(){
     });
     if(searchTerm){
       list = list.filter(function(p){
-        return ((p.reason||'')+' '+(p.payee||'')+' '+cur(p)).toLowerCase().indexOf(searchTerm)>-1;
+        return ((p.reason||'')+' '+(p.payee||'')+' '+(p.note||'')+' '+cur(p)).toLowerCase().indexOf(searchTerm)>-1;
       });
     }
     list = list.slice().sort(function(a,b){ return (b.date||'').localeCompare(a.date||''); });
@@ -4576,7 +4576,7 @@ window.__ledgerMain = function(){
           '<input type="checkbox" class="officeexp-paid-cb" data-officeexp-paid="'+p.id+'" '+(p.paid!==false?'checked':'')+'>'+
           '<span class="pill '+(p.paid!==false?'good':'warn')+'">'+(p.paid!==false?'Paid':'Need to pay')+'</span>'+
         '</label></td>'+
-        '<td>'+esc(p.payee||'—')+'</td><td>'+esc(p.reason||'—')+'</td>'+
+        '<td>'+esc(p.payee||'—')+'</td><td>'+esc(p.reason||'—')+(p.note?'<div class="wf-cellnote">'+esc(p.note)+'</div>':'')+'</td>'+
         '<td style="white-space:nowrap;"><button class="btn small ghost" data-edit-officeexp="'+p.id+'">Edit</button> <button class="btn small ghost danger" data-del-officeexp="'+p.id+'">Remove</button></td></tr>';
     }).join('') : '<tr><td colspan="6" class="empty">No office expenses match'+(filtersOn?' these filters':' yet for '+account)+'.</td></tr>';
 
@@ -4601,7 +4601,7 @@ window.__ledgerMain = function(){
           breakdown('reason', 'By category', 'reason')+
           breakdown('payee', 'By paid to', 'payee')+
         '</div>'+
-        '<div class="table-wrap"><table><thead><tr><th>Date</th><th class="num">Amount</th><th>Status</th><th>Paid to</th><th>Category</th><th></th></tr></thead>'+
+        '<div class="table-wrap"><table><thead><tr><th>Date</th><th class="num">Amount</th><th>Status</th><th>Paid to</th><th>Category / notes</th><th></th></tr></thead>'+
         '<tbody>'+rows+'</tbody></table></div></div>';
   }
 
@@ -5443,6 +5443,7 @@ function renderView(view){
             methodFieldsHTML('officeexp')+
             '<div class="field"><label for="officeexp-date">Date</label><input type="date" id="officeexp-date" name="date" value="'+(isEdit?esc(editRec.date||todayISO()):todayISO())+'" required></div>'+
             '<div class="field"><label for="officeexp-reason">Category</label><input type="text" id="officeexp-reason" name="reason" placeholder="e.g. Salary, Water, Electricity, Taxes" value="'+(isEdit?esc(editRec.reason||''):'')+'" required></div>'+
+            '<div class="field"><label for="officeexp-note">Notes (optional)</label><input type="text" id="officeexp-note" name="note" placeholder="e.g. March salary, paid by card" value="'+(isEdit?esc(editRec.note||''):'')+'"></div>'+
             '<div class="field" style="flex-direction:row; align-items:center;"><label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:500; color:var(--ink); cursor:pointer;"><input type="checkbox" id="officeexp-paid" '+(isEdit?(editRec.paid!==false?'checked':''):'checked')+' style="width:auto;">Already paid</label></div>'+
             '<div class="modal-actions">'+
               (isEdit ? '<button type="button" class="btn ghost danger" id="officeexp-delete">Delete</button>' : '')+
@@ -5479,11 +5480,12 @@ function renderView(view){
       if(pm.error){ toast(pm.error, true); return; }
       var paid = document.getElementById('officeexp-paid').checked;
       var currency = (document.getElementById('officeexp-cur').value || 'ILS').trim().toUpperCase().slice(0,10) || 'ILS';
+      var note = document.getElementById('officeexp-note').value.trim();
       state.officeExpenses = state.officeExpenses || [];
       if(isEdit){
-        editRec.account=account; editRec.amount=amount; editRec.currency=currency; editRec.date=date; editRec.payee=payee; editRec.reason=reason; editRec.paid=paid; editRec.method=pm.method; editRec.checkDate=pm.checkDate;
+        editRec.account=account; editRec.amount=amount; editRec.currency=currency; editRec.note=note; editRec.date=date; editRec.payee=payee; editRec.reason=reason; editRec.paid=paid; editRec.method=pm.method; editRec.checkDate=pm.checkDate;
       } else {
-        state.officeExpenses.push({ id:uid(), account:account, amount:amount, currency:currency, date:date, payee:payee, reason:reason, paid:paid, method:pm.method, checkDate:pm.checkDate });
+        state.officeExpenses.push({ id:uid(), account:account, amount:amount, currency:currency, note:note, date:date, payee:payee, reason:reason, paid:paid, method:pm.method, checkDate:pm.checkDate });
       }
       closeModal();
       renderView(currentView);
