@@ -2092,6 +2092,14 @@ window.__ledgerMain = function(){
   }
 
   // ---------- computed aggregates ----------
+  // External payments that are already inside a file's own cost/selling price
+  // and so must NOT be subtracted again from the account's profit:
+  //  - ones tied to a file/container number (.ref)
+  //  - Israeli Files (name) payments -- their cost is built into the
+  //    containers' selling price in the shipment list.
+  function extIsIsraeliFiles(p){ return (p.payee||'').trim().toLowerCase()==='israeli files'; }
+  function extNotSubtracted(p){ return !!(p.ref && p.ref.trim()) || extIsIsraeliFiles(p); }
+
   function accountTotals(account){
     var sold=0, paid=0, grossProfit=0, addCost=0, count=0;
     for(var i=0;i<shipments.length;i++){
@@ -2111,7 +2119,7 @@ window.__ledgerMain = function(){
       if(p.account!==account) return;
       var amt = effectiveAmount(p);
       extPaidTotal += amt;
-      if(!(p.ref && p.ref.trim())) extPaid += amt;
+      if(!extNotSubtracted(p)) extPaid += amt;
     });
     var adj = Number(state.accountAdjustments[account]) || 0;
     var totalCost = paid + addCost; // what's actually owed to NASA per shipment: Paid + Additional Cost
@@ -4336,7 +4344,7 @@ window.__ledgerMain = function(){
         '<div class="card"><div class="card-label">Sold to customers</div><div class="card-value">'+fmt(t.sold)+'</div><div class="card-sub">'+t.count+' shipments</div></div>'+
         '<div class="card"><div class="card-label">Cost owed to NASA</div><div class="card-value">'+fmt(t.totalCost)+'</div><div class="card-sub">Paid '+fmt(t.paid)+' + additional cost '+fmt(t.addCost)+'</div></div>'+
         '<div class="card"><div class="card-label">Paid to NASA so far</div><div class="card-value">'+fmt(t.nasaPaid)+'</div><div class="card-sub">From logged payments</div></div>'+
-        '<div class="card"><div class="card-label">Paid to external workers</div><div class="card-value'+(t.extPaid?' row-neg':'')+'">'+fmt(t.extPaid)+'</div><div class="card-sub">Untied amounts, subtracted from profit'+(t.extPaidTotal!==t.extPaid?' · '+fmt(t.extPaidTotal-t.extPaid)+' more tied to files, not subtracted':'')+'</div></div>'+
+        '<div class="card"><div class="card-label">Paid to external workers</div><div class="card-value'+(t.extPaid?' row-neg':'')+'">'+fmt(t.extPaid)+'</div><div class="card-sub">Untied amounts, subtracted from profit'+(t.extPaidTotal!==t.extPaid?' · '+fmt(t.extPaidTotal-t.extPaid)+' more tied to files or in selling price, not subtracted':'')+'</div></div>'+
         '<div class="card"><div class="card-label">Current debt to NASA</div><div class="card-value'+(t.debt<0?' row-neg':'')+'">'+fmt(t.debt)+'</div><div class="card-sub">Profit '+fmt(t.profit)+(t.extPaid?' (net of '+fmt(t.extPaid)+' to external workers)':'')+'</div></div>'+
       '</div>'+
       '<div class="section"><div class="section-head"><h2>Opening balance</h2><span class="hint">One-time correction so the debt above matches your real books today</span></div>'+
@@ -4454,7 +4462,7 @@ window.__ledgerMain = function(){
     // Of the amounts actually paid, only the untied (no file/container number)
     // portion is subtracted from this account's profit -- the rest is already
     // counted in each file's own cost.
-    var paidTiedTotal = list.reduce(function(a,p){ return (isPaidNow(p) && p.ref && p.ref.trim()) ? a+(Number(p.amount)||0) : a; }, 0);
+    var paidTiedTotal = list.reduce(function(a,p){ return (isPaidNow(p) && extNotSubtracted(p)) ? a+(Number(p.amount)||0) : a; }, 0);
     var paidUntiedTotal = paidTotal - paidTiedTotal;
 
     var periodLabels = { all:'All time', week:'This week', month:'This month', year:'This year' };
@@ -4473,7 +4481,8 @@ window.__ledgerMain = function(){
         : (p.ref ? '<span class="pill warn">No match found</span>' : '<span class="muted">—</span>');
       var tiedToFile = !!(p.ref && p.ref.trim());
       return '<tr><td>'+fmtDate(p.date)+'</td><td class="num row-neg">'+fmt(p.amount)+paymentBadges(p)+
-        (tiedToFile ? ' <span class="pill" title="Already counted in that file\'s own cost — not subtracted again from '+account+'\'s profit">Tied to a file</span>' : '')+'</td>'+
+        (tiedToFile ? ' <span class="pill" title="Already counted in that file\'s own cost — not subtracted again from '+account+'\'s profit">Tied to a file</span>'
+          : extIsIsraeliFiles(p) ? ' <span class="pill" title="Already built into the containers\' selling price — not subtracted from '+account+'\'s profit">In selling price</span>' : '')+'</td>'+
         '<td style="text-align:center;"><label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">'+
           '<input type="checkbox" class="extw-paid-cb" data-extw-paid="'+p.id+'" '+(p.paid!==false?'checked':'')+'>'+
           '<span class="pill '+(p.paid!==false?'good':'warn')+'">'+(p.paid!==false?'Paid':'Need to pay')+'</span>'+
@@ -4485,7 +4494,7 @@ window.__ledgerMain = function(){
 
     root.innerHTML =
       '<div class="grid-cards">'+
-        '<div class="card accent-'+account+'"><div class="card-label">Actually paid</div><div class="card-value row-neg">'+fmt(paidTotal)+'</div><div class="card-sub">'+paidCount+' of '+list.length+' entries · '+fmt(paidUntiedTotal)+' subtracted from '+account+' profit'+(paidTiedTotal?' ('+fmt(paidTiedTotal)+' tied to files, not subtracted)':'')+'</div></div>'+
+        '<div class="card accent-'+account+'"><div class="card-label">Actually paid</div><div class="card-value row-neg">'+fmt(paidTotal)+'</div><div class="card-sub">'+paidCount+' of '+list.length+' entries · '+fmt(paidUntiedTotal)+' subtracted from '+account+' profit'+(paidTiedTotal?' ('+fmt(paidTiedTotal)+' tied to files / in selling price, not subtracted)':'')+'</div></div>'+
         '<div class="card accent-'+account+'"><div class="card-label">Need to Be Paid</div><div class="card-value" style="color:var(--warn);">'+fmt(unpaidTotal)+'</div><div class="card-sub">'+unpaidCount+' of '+list.length+' entries still owed</div></div>'+
       '</div>'+
       '<div class="section"><div class="section-head"><h2>External Account — '+account+'</h2><button class="btn small primary" data-open-extw-pay="'+account+'">+ Log External Worker Payment</button></div>'+
