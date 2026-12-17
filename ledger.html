@@ -1984,6 +1984,7 @@ window.__ledgerMain = function(){
     PS: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAYAAADlNHIOAAABo0lEQVR4Xu2bS07DQAxAB8QFyoYblDXcisuWNZfoFUADpBCRNPOxPSZ+T6q6qVrpPXncpGo6HY7vKSUegxzcppTS6XDMTzCAzwBEGMclwBSBabBlFoBpsGcxAEeSHasBiGDD1QDsBX02A7AXdCkOwJGkQ1UAIshTHYC9IEtTAPaCHF0BOJL66Q5AhD5EArAX2hELwF5oQzwAR1IdKgGIUI5aAPZCGaoB2Avb3G2/RIb8S9vT+U3mzXaEyQRMvN4/7kidDKYBMjkCIX4wD8A0zBkWYJqG6AwNQIQ0PkD0vTB8An4TcTm7ChDxSHIXIFoElwEi7QW3AaJcL7gPsPf7R2Y342rZu/gJlxMQRX7GXYBI8t0FiCY/42IHRBTvZgdElj/8CIouf2gA5H9x8/1PeTOeXx7MPus/YPo1FPl/MQuA/GVMAiB/HdXrAMRvozYByC9DJQDyyxEPgPw6xHYA4tsQmQDkt9MdAPl9dAVAfj9NOwDxclRPAPJlqQqAfHmKAyBfh80dgHhdrk4A8vVZDYB8GxYDIN+O2Q5AvD2XCUD+GD4A0javJWQtlZsAAAAASUVORK5CYII=" width="18" height="12" alt="Palestinian" style="vertical-align:-2px;flex:none;">'
   };
   var extwPeriodFilter = "all"; // "all" | "week" | "month" | "year" — External Account tabs only
+  var extwPayeeFilter = "all"; // "all" | a specific Paid-to string — External Account tabs only
   var extwReasonFilter = "all"; // "all" | a specific reason string — External Account tabs only
   var officeExpPeriodFilter = "all"; // "all" | "week" | "month" | "year" — Office Expenses tabs only
   var officeExpReasonFilter = "all"; // "all" | a specific category string — Office Expenses tabs only
@@ -4428,6 +4429,11 @@ window.__ledgerMain = function(){
     var reasonSet = {};
     full.forEach(function(p){ if(p.reason) reasonSet[p.reason.trim()] = true; });
     var reasons = Object.keys(reasonSet).sort(function(a,b){ return a.localeCompare(b); });
+    var payeeSet = {};
+    full.forEach(function(p){ if(p.payee && p.payee.trim()) payeeSet[p.payee.trim()] = true; });
+    var payees = Object.keys(payeeSet).sort(function(a,b){ return a.localeCompare(b); });
+    // A Paid-to picked on another account's tab may not exist here -- ignore it then.
+    var payeeFilterOn = extwPayeeFilter!=='all' && payeeSet[extwPayeeFilter];
 
     var now = new Date();
     var dow = now.getDay();
@@ -4442,6 +4448,7 @@ window.__ledgerMain = function(){
     var list = full.filter(function(p){
       if(periodStart && !(p.date >= periodStart)) return false;
       if(extwReasonFilter!=='all' && (p.reason||'').trim()!==extwReasonFilter) return false;
+      if(payeeFilterOn && (p.payee||'').trim()!==extwPayeeFilter) return false;
       return true;
     });
     if(searchTerm){
@@ -4469,6 +4476,9 @@ window.__ledgerMain = function(){
     var periodBtns = ['all','week','month','year'].map(function(k){
       return '<button type="button" data-extw-period="'+k+'" class="'+(extwPeriodFilter===k?'active':'')+'">'+periodLabels[k]+'</button>';
     }).join('');
+    var payeeOptions = '<option value="all">All paid to</option>'+payees.map(function(r){
+      return '<option value="'+esc(r)+'" '+(payeeFilterOn && extwPayeeFilter===r?'selected':'')+'>'+esc(r)+'</option>';
+    }).join('');
     var reasonOptions = '<option value="all">All reasons</option>'+reasons.map(function(r){
       return '<option value="'+esc(r)+'" '+(extwReasonFilter===r?'selected':'')+'>'+esc(r)+'</option>';
     }).join('');
@@ -4490,7 +4500,7 @@ window.__ledgerMain = function(){
         '<td>'+esc(p.payee||'—')+'</td><td>'+esc(p.reason||'—')+'</td>'+
         '<td class="muted">'+esc(p.ref||'—')+'</td><td>'+matchHtml+'</td>'+
         '<td><button class="btn small ghost" data-edit-extw="'+p.id+'">Edit</button> <button class="btn small ghost danger" data-del-extw="'+p.id+'">Remove</button></td></tr>';
-    }).join('') : '<tr><td colspan="8" class="empty">No external worker payments match'+(extwPeriodFilter!=='all'||extwReasonFilter!=='all'?' these filters':' yet for '+account)+'.</td></tr>';
+    }).join('') : '<tr><td colspan="8" class="empty">No external worker payments match'+(extwPeriodFilter!=='all'||extwReasonFilter!=='all'||payeeFilterOn?' these filters':' yet for '+account)+'.</td></tr>';
 
     root.innerHTML =
       '<div class="grid-cards">'+
@@ -4501,6 +4511,7 @@ window.__ledgerMain = function(){
         '<div class="table-wrap" style="padding:14px 16px; margin-bottom:14px; display:flex; gap:12px; align-items:center; flex-wrap:wrap;">'+
           '<div class="seg" style="max-width:380px;" id="extw-period-seg">'+periodBtns+'</div>'+
           '<select id="extw-reason-filter" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--ink); max-width:200px;">'+reasonOptions+'</select>'+
+          '<select id="extw-payee-filter" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--ink); max-width:220px;">'+payeeOptions+'</select>'+
         '</div>'+
         '<div class="table-wrap"><table><thead><tr><th>Date</th><th class="num">Amount</th><th>Status</th><th>Paid to</th><th>Reason</th><th>File / Container #</th><th>Matched shipment</th><th></th></tr></thead>'+
         '<tbody>'+rows+'</tbody></table></div></div>';
@@ -5112,6 +5123,7 @@ function renderView(view){
   });
 
   document.addEventListener('change', function(e){
+    if(e.target.id==='extw-payee-filter'){ extwPayeeFilter = e.target.value; renderView(currentView); return; }
     if(e.target.id==='extw-reason-filter'){
       extwReasonFilter = e.target.value;
       renderView(currentView);
