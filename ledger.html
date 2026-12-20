@@ -3842,6 +3842,42 @@ window.__ledgerMain = function(){
     if(searchTerm && (e.person+' '+(e.project||'')+' '+(e.purpose||'')+' '+(e.note||'')+' '+(e.category||'')).toLowerCase().indexOf(searchTerm)===-1) return false;
     return true;
   }
+  // My share of an entry (e.g. 50% of a joint purchase). Totals use only my part.
+  function privShare(e){ var sh = Number(e.share); return (sh>0 && sh<100) ? sh/100 : 1; }
+  function privAmt(e){ return (+e.amount||0) * privShare(e); }
+  function isGoldEntry(e){ return String(e.project||'').trim().toLowerCase()==='gold' && Number(e.ounces)>0; }
+  var goldQuote = null, goldQuoteAt = 0, goldQuoteErr = '', goldLoading = false;
+  function loadGoldQuote(){
+    if(goldLoading || (goldQuote && Date.now()-goldQuoteAt < 5*60*1000)) return;
+    goldLoading = true;
+    fetch(LEDGER_SB_URL+'/gold', { headers: LEDGER_SB_HEADERS, cache:'no-store' })
+      .then(function(r){ return r.json().then(function(j){ if(!r.ok || !(j.price>0)) throw new Error(j.message||('HTTP '+r.status)); return j; }); })
+      .then(function(j){ goldQuote = j; goldQuoteAt = Date.now(); goldQuoteErr = ''; })
+      .catch(function(e){ goldQuoteErr = e.message || 'unavailable'; goldQuoteAt = Date.now(); })
+      .then(function(){ goldLoading = false; if(currentView==='mymoney') renderMyMoney(); });
+  }
+  function goldCard(list){
+    var gold = list.filter(isGoldEntry);
+    if(!gold.length) return '';
+    var oz = 0, cost = 0, mine = 0;
+    gold.forEach(function(e){ var sg = e.dir==='in' ? -1 : 1; oz += sg*Number(e.ounces); cost += sg*(+e.amount||0); mine += sg*Number(e.ounces)*privShare(e); });
+    if(!goldQuote && !goldQuoteErr) loadGoldQuote();
+    else if(Date.now()-goldQuoteAt >= 5*60*1000) loadGoldQuote();
+    var ozTxt = (Math.round(oz*1000)/1000).toLocaleString('en-US');
+    if(!goldQuote){
+      return '<div class="card"><div class="card-label">Gold · live value of '+ozTxt+' oz</div><div class="card-value">'+(goldQuoteErr?'—':'…')+'</div>'+
+        '<div class="card-sub">'+(goldQuoteErr?'Live price unavailable right now ('+esc(goldQuoteErr)+') · bought for '+fmt(cost)+' USD':'Loading the live gold price…')+'</div></div>';
+    }
+    var value = goldQuote.price * oz, diff = value - cost;
+    var when = goldQuote.at ? new Date(goldQuote.at) : null;
+    return '<div class="card"><div class="card-label">Gold · live value of '+ozTxt+' oz</div>'+
+      '<div class="card-value">'+fmt(Math.round(value))+' <span class="muted" style="font-size:13px;">USD</span></div>'+
+      '<div class="card-sub">'+fmt(Math.round(goldQuote.price))+' USD / oz'+(goldQuote.stale?' (last known)':'')+(when?' · '+when.toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'')+
+        ' · bought for '+fmt(cost)+' → <b style="color:'+(diff>=0?'var(--good)':'var(--danger)')+';">'+(diff>=0?'+':'−')+fmt(Math.abs(Math.round(diff)))+'</b>'+
+        (mine && Math.abs(mine-oz)>1e-9 ? ' · my '+(Math.round(mine*1000)/1000)+' oz = '+fmt(Math.round(goldQuote.price*mine)) : '')+
+        '<div class="muted" style="font-size:11px; margin-top:3px;">Source: '+esc(goldQuote.source||'')+'</div></div></div>';
+  }
+
   function renderMyMoney(){
     var root = document.getElementById('view-mymoney');
     if(!ACCESS.full){ root.innerHTML = '<div class="empty">Not available for your account.</div>'; return; }
@@ -3854,7 +3890,7 @@ window.__ledgerMain = function(){
     var list = all.filter(privMatches).sort(function(a,b){ return (b.date||'').localeCompare(a.date||'') || (b.seq||0)-(a.seq||0); });
     // totals per currency (never mix currencies in one number)
     var byCur = {};
-    list.forEach(function(e){ var c = e.currency||'ILS'; var t = byCur[c] = byCur[c] || { out:0, back:0 }; if(e.dir==='in') t.back += +e.amount||0; else t.out += +e.amount||0; });
+    list.forEach(function(e){ var c = e.currency||'ILS'; var t = byCur[c] = byCur[c] || { out:0, back:0 }; if(e.dir==='in') t.back += privAmt(e); else t.out += privAmt(e); });
     var curKeys = Object.keys(byCur).sort();
     var cards = curKeys.length ? curKeys.map(function(c){
       var t = byCur[c];
@@ -3867,7 +3903,7 @@ window.__ledgerMain = function(){
       list.forEach(function(e){
         var k = String(e[field]||'').trim() || '—', c = e.currency||'ILS';
         var x = g[k] = g[k] || {}; var t = x[c] = x[c] || { out:0, back:0, n:0 };
-        if(e.dir==='in') t.back += +e.amount||0; else t.out += +e.amount||0; t.n++;
+        if(e.dir==='in') t.back += privAmt(e); else t.out += privAmt(e); t.n++;
       });
       var rows = [];
       Object.keys(g).forEach(function(k){ Object.keys(g[k]).forEach(function(c){ var t = g[k][c]; rows.push({ k:k, c:c, out:t.out, back:t.back, n:t.n }); }); });
@@ -3897,11 +3933,13 @@ window.__ledgerMain = function(){
         '<td>'+esc(e.project||'—')+'</td>'+
         '<td>'+esc(e.purpose||'')+(e.note?'<div class="wf-cellnote">'+esc(e.note)+'</div>':'')+'</td>'+
         '<td><span class="pill">'+esc(e.category||'Other')+'</span>'+(e.method?' <span class="muted" style="font-size:11.5px;">'+esc(PRIV_METHODS[e.method]||e.method)+'</span>':'')+'</td>'+
-        '<td class="num" style="color:'+(e.dir==='in'?'var(--good)':'var(--ink)')+'; white-space:nowrap;">'+(e.dir==='in'?'+ ':'− ')+fmt(e.amount)+' <span class="muted" style="font-size:11px;">'+esc(e.currency||'ILS')+'</span></td>'+
+        '<td class="num" style="color:'+(e.dir==='in'?'var(--good)':'var(--ink)')+'; white-space:nowrap;">'+(e.dir==='in'?'+ ':'− ')+fmt(e.amount)+' <span class="muted" style="font-size:11px;">'+esc(e.currency||'ILS')+'</span>'+
+          (privShare(e)<1?'<div class="wf-cellnote" style="text-align:right;">my '+(+e.share)+'% = '+fmt(Math.round(privAmt(e)*100)/100)+'</div>':'')+
+          (Number(e.ounces)>0?'<div class="wf-cellnote" style="text-align:right;">'+(+e.ounces)+' oz</div>':'')+'</td>'+
         '<td style="white-space:nowrap;"><button class="btn small ghost" data-priv-edit="'+e.id+'">Edit</button> <button class="btn small ghost danger" data-bin-del="privEntries:'+e.id+'" data-bin-what="this entry">Remove</button></td></tr>';
     }).join('');
     root.innerHTML =
-      '<div class="grid-cards">'+cards+'</div>'+
+      '<div class="grid-cards">'+cards+goldCard(list)+'</div>'+
       filters+
       '<div class="wf-cards" style="margin-bottom:22px;">'+breakdown('person','person')+breakdown('project','project')+breakdown('category','category')+'</div>'+
       '<div class="table-wrap"><table><thead><tr><th>Date</th><th>To / from</th><th>Project</th><th>What for</th><th>Category</th><th class="num">Amount</th><th></th></tr></thead><tbody>'+
@@ -3927,6 +3965,8 @@ window.__ledgerMain = function(){
           '<div class="field"><label>Date</label><input type="date" id="pm-date" value="'+esc(e.date||todayISO())+'"></div>'+
           '<div class="field"><label>Category</label><select id="pm-cat">'+uniqSorted(PRIV_CATEGORIES.concat([e.category])).map(function(c){ return '<option '+(c===e.category?'selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select></div>'+
           '<div class="field"><label>How</label><select id="pm-method">'+Object.keys(PRIV_METHODS).map(function(k){ return '<option value="'+k+'" '+(k===e.method?'selected':'')+'>'+PRIV_METHODS[k]+'</option>'; }).join('')+'</select></div>'+
+          '<div class="field"><label>My share % (joint deals)</label><input type="number" step="0.01" min="0" max="100" id="pm-share" value="'+esc(e.share||100)+'"></div>'+
+          '<div class="field"><label>Gold ounces (optional)</label><input type="number" step="0.001" min="0" id="pm-oz" value="'+esc(e.ounces||'')+'" placeholder="for live gold value"></div>'+
         '</div>'+
         '<div class="field"><label>What for</label><input id="pm-purpose" value="'+esc(e.purpose||'')+'" placeholder="e.g. stock purchase, office rent, share of investment"></div>'+
         '<div class="field"><label>Note (optional)</label><textarea id="pm-note" rows="2">'+esc(e.note||'')+'</textarea></div>'+
@@ -3948,6 +3988,10 @@ window.__ledgerMain = function(){
         date:document.getElementById('pm-date').value || todayISO(), category:document.getElementById('pm-cat').value, method:document.getElementById('pm-method').value,
         purpose:document.getElementById('pm-purpose').value.trim(), note:document.getElementById('pm-note').value.trim()
       });
+      var shv = parseFloat(document.getElementById('pm-share').value);
+      if(shv>0 && shv<100) rec.share = shv; else delete rec.share;
+      var ozv = parseFloat(document.getElementById('pm-oz').value);
+      if(ozv>0) rec.ounces = ozv; else delete rec.ounces;
       if(!rec.person){ toast('Write who it went to / came from.', true); return; }
       if(!rec.amount){ toast('Enter the amount.', true); return; }
       if(isNew){ rec.seq = Date.now(); priv.entries.push(rec); } else priv.entries = priv.entries.map(function(x){ return x.id===rec.id ? rec : x; });
