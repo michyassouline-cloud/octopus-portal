@@ -1602,33 +1602,36 @@ function doLogout() {
 // ============================================================
 function applyConsigneeEnrichment(updates, released) {
   const par = state._parByContainer;
+  const nums = s => (s.containerNums||'').split(/[,\n;]+/).map(c=>c.trim().toUpperCase()).filter(Boolean);
 
-  // Build a container→shipment map from updates for ETA/consignee fallback
-  const updByContainer = {};
-  (updates||[]).forEach(s => {
-    const nums = (s.containerNums||'').split(/[,\n;]+/).map(c=>c.trim().toUpperCase()).filter(Boolean);
-    for (const num of nums) { if (!updByContainer[num]) updByContainer[num] = s; }
-  });
-
-  [...(released||[])].forEach(s => {
-    const nums = (s.containerNums||'').split(/[,\n;]+/).map(c=>c.trim().toUpperCase()).filter(Boolean);
-    for (const num of nums) {
-      // Try partner lookup first for consignee
-      if (par) {
-        const p = par[num];
-        if (p) {
-          if (p.consignee && !s.consignee) s.consignee = p.consignee;
-          if (p.palIsr   && !s.palIsr)    s.palIsr    = p.palIsr;
-        }
+  // Flag (Israeli/Palestinian) and consignee name come ONLY from the Michy / Deia / Ayman tabs.
+  // Runs only right after the Excel files are loaded — never on cloud data alone.
+  if (par) {
+    [...(updates||[]), ...(released||[])].forEach(s => {
+      if (s._source) return; // already a partner-tab row, keep its own values
+      let flag = '', name = '';
+      for (const n of nums(s)) {
+        const p = par[n];
+        if (!p) continue;
+        if (!flag && p.palIsr)    flag = p.palIsr;
+        if (!name && p.consignee) name = p.consignee;
+        if (flag && name) break;
       }
-      // Also enrich from updates: if released row has blank/wrong ETA, pull from updates
-      const u = updByContainer[num];
+      s.palIsr = flag;
+      s.consignee = name;
+    });
+  }
+
+  // Released rows: fill missing ETA / goods from the Updates tab (flag and consignee excluded)
+  const updByContainer = {};
+  (updates||[]).forEach(s => { for (const n of nums(s)) if (!updByContainer[n]) updByContainer[n] = s; });
+  (released||[]).forEach(s => {
+    for (const n of nums(s)) {
+      const u = updByContainer[n];
       if (u) {
-        if (!s.consignee && u.consignee) s.consignee = u.consignee;
-        if (!s.palIsr    && u.palIsr)    s.palIsr    = u.palIsr;
-        if (!s.etaNew    && u.etaNew)    s.etaNew    = u.etaNew;
+        if (!s.etaNew      && u.etaNew)      s.etaNew      = u.etaNew;
         if (!s.etaOriginal && u.etaOriginal) s.etaOriginal = u.etaOriginal;
-        if (!s.goods     && u.goods)     s.goods     = u.goods;
+        if (!s.goods       && u.goods)       s.goods       = u.goods;
         break;
       }
     }
@@ -2556,8 +2559,8 @@ function buildShipmentCard(s, isReleased, idx, showCustomer) {
           var pi=(s.palIsr||'').trim().toLowerCase(),co=(s.consignee||'').trim();
           if(!pi||pi==='no'||pi==='')return '';
           var flag='';
-          if(pi==='israeli')flag='<img src="https://flagcdn.com/16x12/il.png" width="16" height="12" alt="IL" style="vertical-align:middle;border-radius:2px;">';
-          else if(pi==='palestinian')flag='<img src="https://flagcdn.com/16x12/ps.png" width="16" height="12" alt="PS" style="vertical-align:middle;border-radius:2px;">';
+          if(pi.startsWith('israel'))flag='<img src="https://flagcdn.com/16x12/il.png" width="16" height="12" alt="IL" style="vertical-align:middle;border-radius:2px;">';
+          else if(pi.startsWith('palestin'))flag='<img src="https://flagcdn.com/16x12/ps.png" width="16" height="12" alt="PS" style="vertical-align:middle;border-radius:2px;">';
           if(!flag&&!co)return '';
           return '<span class="consignee-badge">'+flag+(co?'<span>'+co+'</span>':'')+'</span>';
         })()}
