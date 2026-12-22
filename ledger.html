@@ -484,6 +484,7 @@
     <section class="view" id="view-paymentlog"></section>
     <section class="view" id="view-search"></section>
     <section class="view" id="view-statement"></section>
+    <section class="view" id="view-projstatement"></section>
     <section class="view" id="view-backups"></section>
     <section class="view" id="view-recyclebin"></section>
     <section class="view" id="view-problems"></section>
@@ -1886,12 +1887,12 @@ window.__ledgerMain = function(){
     if(ACCESS.full) return true;
     if(ACCESS.scope==='account'){
       return view==='overview' || view==='customers' || view==='paymentlog' || view==='search' || view==='statement' ||
-        view==='account-Deia' || view==='notfinished-Deia' || view==='extworker-Deia' || view==='officeexp-Deia' ||
+        view==='account-Deia' || view==='notfinished-Deia' || view==='extworker-Deia' || view==='officeexp-Deia' || view==='projstatement' ||
         view==='problems' || view==='agreements' || view==='tasks' || view==='recyclebin';
     }
     if(ACCESS.scope==='external-only'){
       return view==='extworker-Michy' || view==='extworker-Deia' || view==='extworker-Ayman' ||
-        view==='officeexp-Michy' || view==='officeexp-Deia' || view==='officeexp-Ayman' || view==='recyclebin';
+        view==='officeexp-Michy' || view==='officeexp-Deia' || view==='officeexp-Ayman' || view==='projstatement' || view==='recyclebin';
     }
     return false;
   }
@@ -3926,7 +3927,7 @@ window.__ledgerMain = function(){
       '<label class="mm-f">From<input type="date" data-priv-f="from" value="'+esc(privFilter.from)+'"></label>'+
       '<label class="mm-f">To<input type="date" data-priv-f="to" value="'+esc(privFilter.to)+'"></label>'+
       (filtersOn ? '<button class="btn small ghost" data-priv-clear>Clear filters</button>' : '')+
-      '<span style="flex:1"></span><button class="btn primary" data-priv-new>+ New entry</button></div>';
+      '<span style="flex:1"></span><button class="btn" data-open-projstatement="priv|'+esc(privFilter.project&&privFilter.project!=='all'?privFilter.project:'')+'">Project statement (PDF)</button> <button class="btn primary" data-priv-new>+ New entry</button></div>';
     var rows = list.slice(0,500).map(function(e){
       return '<tr><td>'+fmtDate(e.date)+'</td>'+
         '<td><b>'+esc(e.person)+'</b></td>'+
@@ -3946,6 +3947,184 @@ window.__ledgerMain = function(){
         (rows || '<tr><td colspan="7" class="empty">'+(all.length?'Nothing matches these filters.':'No entries yet — use “+ New entry”.')+'</td></tr>')+'</tbody></table></div>'+
       (list.length>500?'<div class="hint" style="margin-top:6px;">Showing the latest 500 — narrow the filters to see older ones.</div>':'');
   }
+
+  // ---------- Project statement (My Money project / Office Expenses category) ----------
+  // A printable, chart-led statement for one project, built like the customer
+  // statement: summary cards per currency, a month-by-month chart, who the
+  // money went to, and every entry with a running balance.
+  var psSrc = 'priv', psKey = '', psFrom = '', psTo = '', psBack = 'mymoney';
+  function psSources(){
+    var out = [];
+    if(ACCESS.full) out.push(['priv','My Money — projects']);
+    ['Michy','Deia','Ayman'].forEach(function(a){
+      if(!accessAllowsView('officeexp-'+a)) return;
+      if((state.officeExpenses||[]).some(function(p){ return p.account===a; })) out.push(['office:'+a, 'Office Expenses — '+a+' (categories)']);
+    });
+    return out;
+  }
+  function psRawItems(src){
+    if(src==='priv'){
+      if(!ACCESS.full || !priv) return [];
+      return priv.entries.map(function(e){
+        return { key:String(e.project||'').trim()||'—', date:e.date||'', who:e.person||'', what:e.purpose||'', cat:e.category||'', how:PRIV_METHODS[e.method]||e.method||'',
+          dir:e.dir==='in'?'in':'out', amount:privAmt(e), full:+e.amount||0, share:privShare(e), cur:(e.currency||'ILS').toUpperCase(), note:e.note||'', paid:true };
+      });
+    }
+    var acct = src.split(':')[1];
+    return (state.officeExpenses||[]).filter(function(p){ return p.account===acct; }).map(function(p){
+      return { key:String(p.reason||'').trim()||'—', date:p.date||'', who:p.payee||'', what:p.note||'', cat:p.reason||'', how:PRIV_METHODS[p.method]||p.method||'',
+        dir:(Number(p.amount)||0)<0?'in':'out', amount:Math.abs(Number(p.amount)||0), full:Math.abs(Number(p.amount)||0), share:1, cur:(p.currency||'ILS').toUpperCase(), note:'', paid:p.paid!==false };
+    });
+  }
+  function openProjectStatement(src, key){
+    psSrc = src; psKey = key||''; psFrom = ''; psTo = ''; psBack = currentView;
+    currentView = 'projstatement';
+    document.querySelectorAll('.navitem').forEach(function(b){ b.classList.remove('active'); });
+    document.querySelectorAll('.view').forEach(function(v){ v.classList.remove('active'); });
+    document.getElementById('view-projstatement').classList.add('active');
+    document.getElementById('pagetitle').textContent = 'Project statement';
+    document.getElementById('pagemeta').textContent = 'Printable summary — use Print / Save as PDF to export it';
+    var lp = document.getElementById('btn-log-payment'); if(lp) lp.style.display = 'none';
+    if(src==='priv' && !priv){
+      document.getElementById('view-projstatement').innerHTML = '<div class="empty">Loading…</div>';
+      loadPriv().then(function(){ if(currentView==='projstatement') renderProjectStatement(); });
+      return;
+    }
+    renderProjectStatement();
+  }
+  function psMonthChart(items, cur){
+    var months = {};
+    items.forEach(function(it){ if(it.cur!==cur || !it.date) return; var m = it.date.slice(0,7); var t = months[m] = months[m] || { out:0, in:0 }; t[it.dir] += it.amount; });
+    var keys = Object.keys(months).sort();
+    if(!keys.length) return '';
+    // fill gaps so the timeline is honest
+    var all = [], y = +keys[0].slice(0,4), mo = +keys[0].slice(5,7), endY = +keys[keys.length-1].slice(0,4), endM = +keys[keys.length-1].slice(5,7);
+    while(y<endY || (y===endY && mo<=endM)){ all.push(y+'-'+(mo<10?'0':'')+mo); mo++; if(mo>12){ mo=1; y++; } if(all.length>60) break; }
+    var hasIn = all.some(function(k){ return months[k] && months[k].in; });
+    var max = 0; all.forEach(function(k){ var t = months[k]||{out:0,in:0}; max = Math.max(max, t.out, t.in); });
+    if(!max) return '';
+    var W = 720, H = 220, padL = 56, padB = 34, padT = 12, n = all.length;
+    var slot = (W-padL-8)/n, bw = Math.max(3, Math.min(28, slot*(hasIn?0.38:0.6)));
+    var MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var bars = '', labels = '', grid = '';
+    for(var g=0; g<=4; g++){
+      var gy = padT + (H-padT-padB)*(1-g/4);
+      grid += '<line x1="'+padL+'" x2="'+(W-4)+'" y1="'+gy+'" y2="'+gy+'" stroke="var(--border)" stroke-width="1"/>'+
+        '<text x="'+(padL-6)+'" y="'+(gy+4)+'" text-anchor="end" style="font-family:var(--font-mono);font-size:10px;fill:var(--ink-faint)">'+fmt(Math.round(max*g/4))+'</text>';
+    }
+    var every = Math.ceil(n/14);
+    all.forEach(function(k,i){
+      var t = months[k]||{out:0,in:0}, x0 = padL + slot*i + slot/2;
+      var hOut = (H-padT-padB)*t.out/max, hIn = (H-padT-padB)*t.in/max;
+      var xo = hasIn ? x0-bw-1 : x0-bw/2;
+      if(t.out) bars += '<rect x="'+xo+'" y="'+(H-padB-hOut)+'" width="'+bw+'" height="'+hOut+'" rx="2" fill="#AE3838"><title>'+k+' out '+fmt(t.out)+'</title></rect>';
+      if(hasIn && t.in) bars += '<rect x="'+(x0+1)+'" y="'+(H-padB-hIn)+'" width="'+bw+'" height="'+hIn+'" rx="2" fill="#2C7A54"><title>'+k+' back '+fmt(t.in)+'</title></rect>';
+      if(i%every===0) labels += '<text x="'+x0+'" y="'+(H-padB+14)+'" text-anchor="middle" style="font-family:var(--font-body);font-size:10px;fill:var(--ink-faint)">'+MN[+k.slice(5,7)-1]+'</text>'+
+        ((i===0 || k.slice(5,7)==='01') ? '<text x="'+x0+'" y="'+(H-padB+26)+'" text-anchor="middle" style="font-family:var(--font-body);font-size:9.5px;font-weight:600;fill:var(--ink-dim)">'+k.slice(0,4)+'</text>' : '');
+    });
+    var legend = '<div style="display:flex; gap:16px; font-size:12px; margin-top:6px;"><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#AE3838;margin-right:6px;"></span>Given / spent</span>'+
+      (hasIn?'<span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#2C7A54;margin-right:6px;"></span>Came back</span>':'')+'<span class="muted">'+esc(cur)+' per month</span></div>';
+    return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" style="max-width:'+W+'px; display:block;">'+grid+bars+labels+'</svg>'+legend;
+  }
+  function psDonutBlock(items, cur, field, title){
+    var g = {};
+    items.forEach(function(it){ if(it.cur!==cur || it.dir!=='out') return; var k = String(it[field]||'').trim()||'—'; g[k] = (g[k]||0) + it.amount; });
+    var arr = Object.keys(g).map(function(k){ return { label:k, amount:g[k] }; }).sort(function(a,b){ return b.amount-a.amount; });
+    if(!arr.length) return '';
+    if(arr.length>7){ var rest = arr.slice(6).reduce(function(a,b){ return a+b.amount; },0); arr = arr.slice(0,6).concat([{ label:'Other', amount:rest }]); }
+    var colors = {}; arr.forEach(function(b,i){ colors[b.label] = CATEGORY_PALETTE[i % CATEGORY_PALETTE.length]; });
+    var total = arr.reduce(function(a,b){ return a+b.amount; },0);
+    var donut = categoryDonutSVG(arr, colors).replace('>BY CATEGORY<', '>'+esc(cur)+' SPENT<');
+    var legend = arr.map(function(b){
+      var pct = total ? Math.round(b.amount/total*100) : 0;
+      return '<div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12.5px;"><span style="width:10px;height:10px;border-radius:3px;background:'+colors[b.label]+';flex:none;"></span>'+
+        '<span style="flex:1;">'+esc(b.label)+'</span><span class="num" style="font-weight:600;">'+fmt(Math.round(b.amount*100)/100)+'</span><span class="muted" style="width:34px;text-align:right;">'+pct+'%</span></div>';
+    }).join('');
+    return '<div class="table-wrap no-break" style="padding:16px 18px; flex:1; min-width:300px;"><div style="font-weight:600; margin-bottom:10px;">'+esc(title)+'</div>'+
+      '<div style="display:flex; align-items:center; gap:16px;">'+donut+'<div style="flex:1; min-width:150px;">'+legend+'</div></div></div>';
+  }
+  function renderProjectStatement(){
+    var root = document.getElementById('view-projstatement');
+    var sources = psSources();
+    if(!sources.length){ root.innerHTML = '<div class="empty">Nothing to show for your account.</div>'; return; }
+    if(!sources.some(function(x){ return x[0]===psSrc; })) psSrc = sources[0][0];
+    if(psSrc==='priv' && !priv){ root.innerHTML = '<div class="empty">Loading…</div>'; loadPriv().then(function(){ if(currentView==='projstatement') renderProjectStatement(); }); return; }
+    var raw = psRawItems(psSrc);
+    var keys = uniqSorted(raw.map(function(it){ return it.key; }));
+    if(!psKey || keys.indexOf(psKey)===-1) psKey = keys[0] || '';
+    var items = raw.filter(function(it){ return it.key===psKey && (!psFrom || it.date>=psFrom) && (!psTo || it.date<=psTo); })
+      .sort(function(a,b){ return (a.date||'').localeCompare(b.date||''); });
+    var isPriv = psSrc==='priv', acct = isPriv ? '' : psSrc.split(':')[1];
+    var byCur = {};
+    items.forEach(function(it){ var t = byCur[it.cur] = byCur[it.cur] || { out:0, in:0, n:0, unpaid:0 }; t[it.dir] += it.amount; t.n++; if(!it.paid) t.unpaid += it.amount; });
+    var curs = Object.keys(byCur).sort(function(a,b){ return (byCur[b].out+byCur[b].in)-(byCur[a].out+byCur[a].in); });
+    var hasShare = items.some(function(it){ return it.share<1; });
+    var dates = items.map(function(it){ return it.date; }).filter(Boolean);
+
+    var cards = curs.map(function(c){
+      var t = byCur[c], net = t.out - t.in;
+      return '<div class="card tint-danger"><div class="card-label">'+esc(c)+' · '+(isPriv?'given / spent':'total spent')+'</div><div class="card-value">'+fmt(Math.round(t.out*100)/100)+'</div><div class="card-sub">'+t.n+' entr'+(t.n===1?'y':'ies')+(t.unpaid?' · '+fmt(t.unpaid)+' still to pay':'')+'</div></div>'+
+        (t.in ? '<div class="card tint-good"><div class="card-label">'+esc(c)+' · came back</div><div class="card-value">'+fmt(Math.round(t.in*100)/100)+'</div><div class="card-sub">Money returned / received</div></div>' : '')+
+        (t.in ? '<div class="card tint-accent"><div class="card-label">'+esc(c)+' · net '+(net>=0?'out':'in')+'</div><div class="card-value">'+fmt(Math.round(Math.abs(net)*100)/100)+'</div><div class="card-sub">'+(net>=0?'More given than came back':'More came back than given')+'</div></div>' : '');
+    }).join('') || '<div class="card"><div class="card-label">No entries</div><div class="card-value">0</div><div class="card-sub">Nothing logged for this project'+(psFrom||psTo?' in this period':'')+'</div></div>';
+
+    var charts = curs.map(function(c){
+      var m = psMonthChart(items, c);
+      var d1 = psDonutBlock(items, c, 'who', (isPriv?'Who the money went to':'Paid to')+' · '+c);
+      var d2 = isPriv ? psDonutBlock(items, c, 'cat', 'By category · '+c) : psDonutBlock(items, c, 'how', 'By payment method · '+c);
+      if(!m && !d1) return '';
+      return (m ? '<div class="section no-break"><div class="section-head"><h2>Month by month · '+esc(c)+'</h2></div><div class="table-wrap" style="padding:16px 18px;">'+m+'</div></div>' : '')+
+        ((d1||d2) ? '<div class="section"><div style="display:flex; gap:14px; flex-wrap:wrap;">'+d1+d2+'</div></div>' : '');
+    }).join('');
+
+    var running = {};
+    var rows = items.map(function(it){
+      running[it.cur] = (running[it.cur]||0) + (it.dir==='out' ? it.amount : -it.amount);
+      return '<tr><td>'+fmtDate(it.date)+'</td><td><b>'+esc(it.who||'—')+'</b></td>'+
+        '<td>'+esc(it.what||'')+(it.note?'<div class="wf-cellnote">'+esc(it.note)+'</div>':'')+'</td>'+
+        '<td>'+esc(isPriv?it.cat:it.how)+(isPriv&&it.how?' <span class="muted" style="font-size:11.5px;">'+esc(it.how)+'</span>':'')+(!it.paid?' <span class="pill warn">Not paid</span>':'')+'</td>'+
+        '<td class="num" style="white-space:nowrap; color:'+(it.dir==='in'?'var(--good)':'var(--ink)')+';">'+(it.dir==='in'?'+ ':'− ')+fmt(Math.round(it.amount*100)/100)+' <span class="muted" style="font-size:11px;">'+esc(it.cur)+'</span>'+
+          (it.share<1?'<div class="wf-cellnote">my '+Math.round(it.share*100)+'% of '+fmt(it.full)+'</div>':'')+'</td>'+
+        '<td class="num" style="white-space:nowrap;">'+fmt(Math.round(running[it.cur]*100)/100)+' <span class="muted" style="font-size:11px;">'+esc(it.cur)+'</span></td></tr>';
+    }).join('');
+
+    var selStyle = 'style="padding:6px 9px; border-radius:7px; border:1px solid var(--border); background:var(--surface); color:var(--ink);"';
+    root.innerHTML =
+      '<div class="no-print" style="display:flex; justify-content:space-between; gap:10px; margin-bottom:16px; flex-wrap:wrap; align-items:center;">'+
+        '<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">'+
+          '<select id="ps-src" '+selStyle+'>'+sources.map(function(x){ return '<option value="'+esc(x[0])+'" '+(x[0]===psSrc?'selected':'')+'>'+esc(x[1])+'</option>'; }).join('')+'</select>'+
+          '<select id="ps-key" '+selStyle+'>'+keys.map(function(k){ return '<option value="'+esc(k)+'" '+(k===psKey?'selected':'')+'>'+esc(k)+'</option>'; }).join('')+'</select>'+
+          '<span class="hint">from</span><input type="date" id="ps-from" value="'+esc(psFrom)+'" '+selStyle+'>'+
+          '<span class="hint">to</span><input type="date" id="ps-to" value="'+esc(psTo)+'" '+selStyle+'>'+
+        '</div>'+
+        '<div style="display:flex; gap:10px;"><button class="btn" data-ps-back>&larr; Back</button><button class="btn primary" data-print-statement="1">Print / Save as PDF</button></div>'+
+      '</div>'+
+      '<div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:22px; border-bottom:3px solid var(--accent); padding-bottom:14px;">'+
+        '<div><h1 style="font-size:22px;">'+esc(psKey||'—')+'</h1><div class="muted" style="margin-top:4px; font-size:13px;">Project statement · '+(isPriv?'My Money':'Office Expenses — '+esc(acct))+
+          (hasShare?' · amounts are my share':'')+'</div></div>'+
+        '<div style="text-align:right; font-size:12px; color:var(--ink-faint);">Generated '+fmtDate(todayISO())+
+          '<br>Period: '+(psFrom||psTo ? (psFrom?fmtDate(psFrom):'…')+' – '+(psTo?fmtDate(psTo):'…') : (dates.length ? fmtDate(dates[0])+' – '+fmtDate(dates[dates.length-1]) : 'all time'))+
+          '<br>'+items.length+' entr'+(items.length===1?'y':'ies')+'</div>'+
+      '</div>'+
+      '<div class="grid-cards">'+cards+'</div>'+
+      charts+
+      '<div class="section"><div class="section-head"><h2>All entries</h2><span class="hint">running balance = given minus came back, per currency</span></div>'+
+        '<div class="table-wrap"><table><thead><tr><th>Date</th><th>'+(isPriv?'To / from':'Paid to')+'</th><th>What for</th><th>'+(isPriv?'Category':'How')+'</th><th class="num">Amount</th><th class="num">Running total</th></tr></thead>'+
+        '<tbody>'+(rows || '<tr><td colspan="6" class="empty">No entries.</td></tr>')+'</tbody></table></div></div>';
+  }
+  document.addEventListener('click', function(ev){
+    var el = ev.target.closest('[data-open-projstatement]');
+    if(el){ var v = el.dataset.openProjstatement, i = v.indexOf('|'); openProjectStatement(v.slice(0,i), v.slice(i+1)); return; }
+    if(ev.target.closest('[data-ps-back]')){ switchView(psBack && psBack!=='projstatement' ? psBack : 'mymoney'); return; }
+  });
+  document.addEventListener('change', function(ev){
+    var t = ev.target;
+    if(t.id==='ps-src'){ psSrc = t.value; psKey = ''; renderProjectStatement(); }
+    else if(t.id==='ps-key'){ psKey = t.value; renderProjectStatement(); }
+    else if(t.id==='ps-from'){ psFrom = t.value; renderProjectStatement(); }
+    else if(t.id==='ps-to'){ psTo = t.value; renderProjectStatement(); }
+  });
+
   function openPrivModal(id){
     var e = id ? priv.entries.find(function(x){ return x.id===id; }) : null;
     var isNew = !e;
@@ -4177,7 +4356,7 @@ window.__ledgerMain = function(){
       'notfinished-Michy':'Michy · Not Finish File', 'notfinished-Deia':'Deia · Not Finish File', 'notfinished-Ayman':'Ayman · Not Finish File',
       'extworker-Michy':'Michy · External Account', 'extworker-Deia':'Deia · External Account', 'extworker-Ayman':'Ayman · External Account',
       'officeexp-Michy':'Michy · Office Expenses', 'officeexp-Deia':'Deia · Office Expenses', 'officeexp-Ayman':'Ayman · Office Expenses',
-      customers:'Customers', paymentlog:'Payment Log', statement:'Customer Statement', backups:'Backups', problems:'Problems', agreements:'Agreements', tasks:'Tasks', banks:'Banks', mymoney:'My Money', recyclebin:'Recycle Bin' };
+      customers:'Customers', paymentlog:'Payment Log', statement:'Customer Statement', projstatement:'Project Statement', backups:'Backups', problems:'Problems', agreements:'Agreements', tasks:'Tasks', banks:'Banks', mymoney:'My Money', recyclebin:'Recycle Bin' };
     document.getElementById('pagetitle').textContent = titles[view] || view;
     var metas = {
       overview:'All three NASA accounts, combined',
@@ -4679,6 +4858,7 @@ window.__ledgerMain = function(){
             '<label class="mm-f">From<input type="date" id="officeexp-from" value="'+esc(officeExpFrom)+'"></label>'+
             '<label class="mm-f">To<input type="date" id="officeexp-to" value="'+esc(officeExpTo)+'"></label>'+
             (filtersOn ? '<button class="btn small ghost" data-officeexp-clear>Clear filters</button>' : '')+
+            '<span style="flex:1"></span><button class="btn small" data-open-projstatement="office:'+account+'|'+esc(officeExpReasonFilter!=='all'?officeExpReasonFilter:'')+'">Project statement (PDF)</button>'+
           '</div>'+
         '</div>'+
         '<div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:14px;">'+
@@ -5030,6 +5210,7 @@ function renderView(view){
     else if(view==='banks') renderBanks();
     else if(view==='mymoney') renderMyMoney();
     else if(view==='statement'){ if(statementCustomerName) renderCustomerStatement(statementCustomerAccount, statementCustomerName); }
+    else if(view==='projstatement') renderProjectStatement();
   }
 
   // ---------- delegated events ----------
