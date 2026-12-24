@@ -4642,7 +4642,7 @@ window.__ledgerMain = function(){
     return out;
   }
   function profitByYearHTML(){
-    var accts = accessibleAccounts().filter(function(a){ return a==='Michy' || a==='Deia'; });
+    var accts = accessibleAccounts();
     if(!accts.length) return '';
     var per = {}, years = {};
     accts.forEach(function(a){ per[a] = accountProfitByYear(a); Object.keys(per[a]).forEach(function(y){ years[y] = true; }); });
@@ -4657,7 +4657,7 @@ window.__ledgerMain = function(){
           '<span class="num" style="font-size:18px; font-weight:600;'+(v<0?' color:var(--danger);':'')+'">'+fmt(Math.round(v))+'</span></div>';
       }).join('');
       return '<div class="card"><div class="card-label">Profit · '+y+' list</div>'+lines+
-        (accts.length>1 ? '<div style="display:flex; justify-content:space-between; align-items:baseline; border-top:1px solid var(--border); margin-top:6px; padding-top:8px;"><span style="font-weight:600;">Total — Michy + Deia</span>'+
+        (accts.length>1 ? '<div style="display:flex; justify-content:space-between; align-items:baseline; border-top:1px solid var(--border); margin-top:6px; padding-top:8px;"><span style="font-weight:600;">Total — '+accts.join(' + ')+'</span>'+
           '<span class="num" style="font-size:24px; font-weight:700;'+(total<0?' color:var(--danger);':'')+'">'+fmt(Math.round(total))+'</span></div>' : '')+
         '<div class="card-sub">Files on the '+y+' list · minus external payments dated '+y+'</div></div>';
     }).join('');
