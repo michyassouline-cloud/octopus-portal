@@ -2163,7 +2163,11 @@ window.__ledgerMain = function(){
     });
     var adj = Number(state.accountAdjustments[account]) || 0;
     var totalCost = paid + addCost; // what's actually owed to NASA per shipment: Paid + Additional Cost
-    var profit = grossProfit - extPaid; // net of unexpected amounts paid to external workers (file-tied ones excluded)
+    // Hidden profit corrections (state.profitAdjustments[account][year]) --
+    // they change profit only, and appear nowhere else.
+    var profitAdj = 0, pa = (state.profitAdjustments||{})[account] || {};
+    Object.keys(pa).forEach(function(y){ profitAdj += Number(pa[y])||0; });
+    var profit = grossProfit - extPaid + profitAdj; // net of unexpected amounts paid to external workers (file-tied ones excluded)
     return { sold:sold, paid:paid, profit:profit, grossProfit:grossProfit, extPaid:extPaid, extPaidTotal:extPaidTotal, addCost:addCost, totalCost:totalCost, count:count, nasaPaid:nasaPaid, adjustment:adj, debt: totalCost - nasaPaid + adj };
   }
 
@@ -4681,6 +4685,8 @@ window.__ledgerMain = function(){
       var y = String(p.date||'').slice(0,4); if(!y) return;
       out[y] = (out[y]||0) - effectiveAmount(p);
     });
+    var pa = (state.profitAdjustments||{})[account] || {};
+    Object.keys(pa).forEach(function(y){ if(out[y]!=null) out[y] += Number(pa[y])||0; });
     return out;
   }
   function profitByYearHTML(){
