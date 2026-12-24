@@ -2008,6 +2008,31 @@ function formatDate(v) {
 //   18=SendInvoices, 19=SoldTo, 20=Paid, 21=Profit, 22=PaidMichy
 //   23=AdditionalCost, 24=AdditionalCostReason, 25=Remarks, 26=DeclNo
 // ============================================================
+
+  // Rows whose customer cell (column C) is filled red = cancelled files.
+  // Colours need a second, style-aware read of the same file; the normal
+  // parse keeps using the plain read so nothing else changes.
+function buildRedRows(ab){
+    var out = {};
+    try {
+      var swb = XLSX.read(ab, { type:'array', cellStyles:true });
+      swb.SheetNames.forEach(function(sn){
+        var ws = swb.Sheets[sn]; if(!ws || !ws['!ref']) return;
+        var rng = XLSX.utils.decode_range(ws['!ref']), merges = ws['!merges'] || [], set = {};
+        for(var r=rng.s.r; r<=rng.e.r; r++){
+          var cr = r, cc = 2;
+          for(var k=0;k<merges.length;k++){ var m = merges[k]; if(r>=m.s.r && r<=m.e.r && 2>=m.s.c && 2<=m.e.c){ cr = m.s.r; cc = m.s.c; break; } }
+          var cell = ws[XLSX.utils.encode_cell({ r:cr, c:cc })];
+          if(!cell || cell.v===undefined || String(cell.v).trim()==='') continue;
+          var st = cell.s, rgb = st && st.patternType==='solid' && st.fgColor && String(st.fgColor.rgb||'').toUpperCase();
+          if(rgb && /FF0000$/.test(rgb)) set[r] = true;
+        }
+        out[sn] = set;
+      });
+    } catch(e){ console.error('buildRedRows:', e); }
+    return out;
+  }
+
 function parsePartnerSheet(wb, sheetName, version) {
   const ws = wb.Sheets[sheetName];
   if (!ws) return [];
@@ -2039,6 +2064,8 @@ function parsePartnerSheet(wb, sheetName, version) {
     // Skip rows with no row number in col 0 (notes/references written below shipments)
     const rowNum = String(cv(0)).trim();
     if (!rowNum || isNaN(Number(rowNum))) continue;
+    // A red customer cell marks a cancelled file in the sheet -- never show it.
+    if (wb.__redRows && wb.__redRows[sheetName] && wb.__redRows[sheetName][i]) { currentShipment = null; continue; }
 
     const _p26=version==='2026';
     // Verified from actual file data:
@@ -2150,7 +2177,7 @@ async function fetchOneFile(link){
       const bin=atob(b64);const ab=new Uint8Array(bin.length);
       for(let i=0;i<bin.length;i++)ab[i]=bin.charCodeAt(i);
       if(ab[0]!==0x50||ab[1]!==0x4B)throw new Error('Not a valid xlsx file');
-      return XLSX.read(ab,{type:'array'});
+      {const wbp=XLSX.read(ab,{type:'array'});wbp.__redRows=buildRedRows(ab);return wbp;}
     }catch(e){console.error('Drive fetch error:',e.message);return null;}
   }
   if(link.includes('script.google.com/macros')){
@@ -2168,7 +2195,7 @@ async function fetchOneFile(link){
       const bin=atob(b64);const ab=new Uint8Array(bin.length);
       for(let i=0;i<bin.length;i++)ab[i]=bin.charCodeAt(i);
       if(ab[0]!==0x50||ab[1]!==0x4B)throw new Error('Not a valid xlsx file');
-      return XLSX.read(ab,{type:'array'});
+      {const wbp=XLSX.read(ab,{type:'array'});wbp.__redRows=buildRedRows(ab);return wbp;}
     }catch(e){console.error('GAS fetch error:',e.message);return null;}
   }
   const mId=link.match(/\/d\/([a-zA-Z0-9_-]+)/);if(!mId)return null;
@@ -2176,7 +2203,7 @@ async function fetchOneFile(link){
   const exp=isSh?`https://docs.google.com/spreadsheets/d/${fid}/export?format=xlsx`:`https://drive.google.com/uc?export=download&id=${fid}`;
   for(const u of[`https://corsproxy.io/?url=${encodeURIComponent(exp)}`,`https://api.allorigins.win/raw?url=${encodeURIComponent(exp)}`]){
     try{const r=await fetch(u);if(!r.ok)continue;const ab=await r.arrayBuffer();if(ab.byteLength<500)continue;
-      const h=new Uint8Array(ab.slice(0,4));if(h[0]!==0x50||h[1]!==0x4B)continue;return XLSX.read(ab,{type:'array'});
+      const h=new Uint8Array(ab.slice(0,4));if(h[0]!==0x50||h[1]!==0x4B)continue;{const wbp=XLSX.read(ab,{type:'array'});wbp.__redRows=buildRedRows(ab);return wbp;}
     }catch(e){continue;}
   }
   return null;
@@ -2273,7 +2300,7 @@ function handleFileUpload(e,year){
   document.getElementById('uploadStatus').textContent='Reading '+(year||'')+' file...';
   const reader=new FileReader();
   reader.onload=ev=>{
-    try{const wb=XLSX.read(ev.target.result,{type:'array'});
+    try{const wb=XLSX.read(ev.target.result,{type:'array'});wb.__redRows=buildRedRows(ev.target.result);
       if(year==='2026')window._lastWB2026=wb;else window._lastWB=wb;
       parseWorkbooks(year==='2026'?window._lastWB:wb,year==='2026'?wb:window._lastWB2026);
       document.getElementById('uploadStatus').textContent='✓ File loaded: '+file.name;

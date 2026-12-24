@@ -1439,11 +1439,9 @@ window.__ledgerMain = function(){
         if(fileNum) last.fileNum = fileNum;
         if(arrivalDate) last.arrivalDate = arrivalDate;
         // A red-filled customer cell marks a cancelled file in the sheet.
-        var custCell = ws[XLSX.utils.encode_cell({ r:i, c:2 })];
-        var fg = custCell && custCell.s && custCell.s.patternType==='solid' && custCell.s.fgColor && String(custCell.s.fgColor.rgb||'').toUpperCase();
         raw.push({
           ownFile: !!fileNum,
-          red: !!fg && /FF0000$/.test(fg),
+          red: !!(wb.__redRows && wb.__redRows[sheetName] && wb.__redRows[sheetName][i]),
           customerId: custId,
           fileNum: fileNum || last.fileNum,
           containerNum: containerNum,
@@ -1492,7 +1490,7 @@ window.__ledgerMain = function(){
         merged.customerId = cid;
         merged.containerNum = custRows.map(function(r){ return r.containerNum; }).filter(Boolean).join(', ');
         merged.ownFile = custRows.some(function(r){ return r.ownFile; });
-        merged.red = custRows.every(function(r){ return r.red; });
+        merged.red = custRows.some(function(r){ return r.red; });
         ['fileNum','goods','consignee','nationality','shipperDirect','shippingCompany','arrivalDate','declNo','remarks','addReason','containers'].forEach(function(field){
           var v = custRows.map(function(r){ return r[field]; }).find(function(v){ return v && String(v).trim()!=='' && String(v).toLowerCase()!=='no'; });
           merged[field] = v || '';
@@ -1560,7 +1558,7 @@ window.__ledgerMain = function(){
         shipperDirect: m.shipperDirect||'', nationality: m.nationality||''
       };
       if(m.ownFile===false) rec.noOwnFile = true;   // file # only borrowed from the row above
-      if(m.red) rec.cancelled = true;               // red in the sheet = cancelled
+      if(m.red) return;                             // red in the sheet = cancelled: left out of the ledger entirely
       (finished ? outShipments : outNotFinished).push(rec);
     });
     return { shipments: outShipments, notFinished: outNotFinished };
@@ -1636,6 +1634,31 @@ window.__ledgerMain = function(){
   // zip magic number after decoding); a direct Drive/Sheets link instead
   // goes through a CORS proxy. Returns a parsed workbook, or null on any
   // failure — callers must never let a null wipe out already-good data.
+
+  // Rows whose customer cell (column C) is filled red = cancelled files.
+  // Colours need a second, style-aware read of the same file; the normal
+  // parse keeps using the plain read so nothing else changes.
+  function buildRedRows(ab){
+    var out = {};
+    try {
+      var swb = XLSX.read(ab, { type:'array', cellStyles:true });
+      swb.SheetNames.forEach(function(sn){
+        var ws = swb.Sheets[sn]; if(!ws || !ws['!ref']) return;
+        var rng = XLSX.utils.decode_range(ws['!ref']), merges = ws['!merges'] || [], set = {};
+        for(var r=rng.s.r; r<=rng.e.r; r++){
+          var cr = r, cc = 2;
+          for(var k=0;k<merges.length;k++){ var m = merges[k]; if(r>=m.s.r && r<=m.e.r && 2>=m.s.c && 2<=m.e.c){ cr = m.s.r; cc = m.s.c; break; } }
+          var cell = ws[XLSX.utils.encode_cell({ r:cr, c:cc })];
+          if(!cell || cell.v===undefined || String(cell.v).trim()==='') continue;
+          var st = cell.s, rgb = st && st.patternType==='solid' && st.fgColor && String(st.fgColor.rgb||'').toUpperCase();
+          if(rgb && /FF0000$/.test(rgb)) set[r] = true;
+        }
+        out[sn] = set;
+      });
+    } catch(e){ console.error('buildRedRows:', e); }
+    return out;
+  }
+
   function fetchDriveWorkbook(link){
     if(!link || !link.trim()) return Promise.resolve(null);
     link = link.trim();
@@ -1655,7 +1678,7 @@ window.__ledgerMain = function(){
         var ab = new Uint8Array(bin.length);
         for(var i=0;i<bin.length;i++) ab[i] = bin.charCodeAt(i);
         if(ab[0]!==0x50 || ab[1]!==0x4B) throw new Error('Not a valid xlsx file');
-        return XLSX.read(ab, { type:'array', cellStyles:true });
+        var wbp = XLSX.read(ab, { type:'array' }); wbp.__redRows = buildRedRows(ab); return wbp;
       }).catch(function(e){ console.error('fetchDriveWorkbook (GAS):', e.message); clearTimeout(timeout); return null; });
     }
     var mId = link.match(/\/d\/([a-zA-Z0-9_-]+)/);
@@ -1671,7 +1694,7 @@ window.__ledgerMain = function(){
           if(ab.byteLength < 500) return tryNext(idx+1);
           var h = new Uint8Array(ab.slice(0,4));
           if(h[0]!==0x50 || h[1]!==0x4B) return tryNext(idx+1);
-          return XLSX.read(ab, { type:'array', cellStyles:true });
+          var wbp = XLSX.read(ab, { type:'array' }); wbp.__redRows = buildRedRows(ab); return wbp;
         });
       }).catch(function(){ return tryNext(idx+1); });
     }
