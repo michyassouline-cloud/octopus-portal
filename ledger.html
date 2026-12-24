@@ -4325,7 +4325,8 @@ window.__ledgerMain = function(){
     var n = String(name||'').trim();
     if(!n) return false;
     if(/^\d+$/.test(n)) return false;
-    if(/^\d+\s*A$/i.test(n)) return false;
+    // office customers: a number with one letter at the start or end (165A, 583B, F038)
+    if(/^[A-Za-z]?\s*\d+\s*[A-Za-z]?$/.test(n)) return false;
     if(ADVANCE_EXCLUDE[n.toLowerCase()]) return false;
     return true;
   }
@@ -4364,7 +4365,8 @@ window.__ledgerMain = function(){
       var toCollect = Math.max(0, priced + bal);
       var days = Math.round((new Date(files[0].arrivalDate+'T00:00:00') - new Date(today+'T00:00:00'))/86400000);
       return { name:name, files:files, priced:priced, unpriced:unpriced, balance:bal, toCollect:toCollect, days:days };
-    }).filter(function(x){ return x.toCollect>0.5 || x.unpriced>0; })
+    // A few shekels left over (rounding, 10,450 paid on 10,457) counts as paid.
+    }).filter(function(x){ return x.toCollect>100 || x.unpriced>0; })
       .sort(function(a,b){ return a.days-b.days || b.toCollect-a.toCollect; });
   }
   function advancePaymentHTML(){
@@ -4372,7 +4374,8 @@ window.__ledgerMain = function(){
     if(!due.length) return '';
     var total = due.reduce(function(a,x){ return a+x.toCollect; }, 0);
     var blocks = due.map(function(x){
-      var when = x.days<0 ? '<span class="pill danger">Arrived '+(-x.days)+' day'+(x.days<-1?'s':'')+' ago — not paid</span>' : x.days===0 ? '<span class="pill danger">Arrives today</span>' : '<span class="pill warn">'+x.days+' day'+(x.days>1?'s':'')+' to arrival</span>';
+      var partly = x.balance < -0.5 || (x.toCollect > 0.5 && x.toCollect < x.priced - 0.5);
+      var when = x.days<0 ? '<span class="pill danger">Arrived '+(-x.days)+' day'+(x.days<-1?'s':'')+' ago — '+(partly?'partly paid':'not paid')+'</span>' : x.days===0 ? '<span class="pill danger">Arrives today</span>' : '<span class="pill warn">'+x.days+' day'+(x.days>1?'s':'')+' to arrival</span>';
       var rows = x.files.map(function(f){
         return '<tr><td><b>'+esc(f.fileNumber||'—')+'</b></td><td class="muted">'+esc(f.containerNumber||'')+'</td><td class="muted">'+esc(f.goods||'')+'</td><td>'+fmtDate(f.arrivalDate)+'</td>'+
           '<td class="num">'+(Number(f.sold)>0 ? fmt(f.sold) : '<span class="pill">Amount not set</span>')+'</td></tr>';
@@ -4381,7 +4384,7 @@ window.__ledgerMain = function(){
         : (x.balance < -0.5 ? ' · '+fmt(-x.balance)+' already paid in advance, taken off' : '');
       return '<div style="margin-bottom:14px;"><div style="display:flex; align-items:center; gap:10px; margin:0 0 6px; flex-wrap:wrap;">'+
           '<b style="font-size:15px;">'+esc(x.name)+'</b>'+when+
-          '<span style="flex:1"></span><span>'+(x.toCollect>0.5 ? 'Collect <b class="num" style="font-size:16px;">'+fmt(x.toCollect)+'</b>'+(x.unpriced?' <span class="muted">+ '+x.unpriced+' file'+(x.unpriced>1?'s':'')+' with no amount yet</span>':'') : '<b>Amount not set yet</b> <span class="muted">— enter the sold price in the shipment list</span>')+'</span></div>'+
+          '<span style="flex:1"></span><span>'+(x.toCollect>100 ? 'Collect <b class="num" style="font-size:16px;">'+fmt(x.toCollect)+'</b>'+(x.unpriced?' <span class="muted">+ '+x.unpriced+' file'+(x.unpriced>1?'s':'')+' with no amount yet</span>':'') : '<b>Amount not set yet</b> <span class="muted">— enter the sold price in the shipment list</span>')+'</span></div>'+
         (balNote ? '<div class="muted" style="font-size:12px; margin:-2px 0 6px;">'+balNote.slice(3)+'</div>' : '')+
         '<div class="table-wrap"><table><thead><tr><th>File #</th><th>Container</th><th>Goods</th><th>Arrival</th><th class="num">Sold</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
     }).join('');
