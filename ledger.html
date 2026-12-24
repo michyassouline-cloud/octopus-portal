@@ -1064,7 +1064,12 @@ window.__ledgerMain = function(){
       .then(function(rows){ return (rows||[]).map(rowToPayment); })
       .catch(function(e){ console.error('sbFetchPaymentTable('+table+'):', e); return null; });
   }
+  // The two payment tables were never created, so these calls only cost the
+  // server work (one request per payment on every page open). Payments live
+  // in the shared ledger data, which is saved as before -- so these are off.
+  var PAYMENT_TABLES_ON = false;
   function sbUpsertPaymentRow(table, row){
+    if(!PAYMENT_TABLES_ON) return Promise.resolve({ ok:true });
     return fetch(LEDGER_SB_URL + '/rest/v1/' + table, {
       method:'POST',
       headers: Object.assign({}, LEDGER_SB_HEADERS, { 'Prefer':'resolution=merge-duplicates,return=minimal' }),
@@ -1075,6 +1080,7 @@ window.__ledgerMain = function(){
     }).catch(function(e){ console.error('sbUpsertPaymentRow('+table+'):', e); return { ok:false, detail: (e&&e.message)||'network error' }; });
   }
   function sbDeletePaymentRow(table, id){
+    if(!PAYMENT_TABLES_ON) return Promise.resolve({ ok:true });
     return fetch(LEDGER_SB_URL + '/rest/v1/' + table + '?id=eq.' + encodeURIComponent(id), { method:'DELETE', headers: LEDGER_SB_HEADERS })
       .then(function(res){ return { ok: res.ok }; })
       .catch(function(e){ console.error('sbDeletePaymentRow('+table+'):', e); return { ok:false, detail:(e&&e.message)||'network error' }; });
@@ -1095,6 +1101,7 @@ window.__ledgerMain = function(){
   // update, or right after restoring an old backup) and re-reads once more
   // so anything only the blob knew about shows up immediately.
   function syncPaymentTablesIntoState(){
+    if(!PAYMENT_TABLES_ON) return Promise.resolve();
     // Capture whatever the blob/state currently says BEFORE touching
     // anything — this is what gets backfilled into the tables. (Doing this
     // after fetching the tables would just feed the tables back to
@@ -1113,6 +1120,7 @@ window.__ledgerMain = function(){
   var PAYMENT_POLL_MS = 45 * 1000; // bound how out-of-sync one open tab can be with a payment logged elsewhere
   var paymentPollTimer = null;
   function startPaymentPolling(){
+    if(!PAYMENT_TABLES_ON) return;
     if(paymentPollTimer) clearInterval(paymentPollTimer);
     paymentPollTimer = setInterval(function(){
       Promise.all([ sbFetchPaymentTable('nasa_payments'), sbFetchPaymentTable('customer_payments') ]).then(function(res){
@@ -1136,9 +1144,11 @@ window.__ledgerMain = function(){
   // uses (mergeLedgerStates/sbBaseline), so something changed here a
   // moment ago is never clobbered by what gets pulled in from elsewhere --
   // and if nobody else changed anything, this is a no-op.
-  var STATE_POLL_MS = 45 * 1000;
+  var STATE_POLL_MS = 3 * 60 * 1000; // lighter on the server; also skipped while the tab is hidden
+  var _pollStopped = false;
   var statePollTimer = null;
   function pollLedgerStateFromCloud(){
+    if(_pollStopped || document.hidden) return;
     sbFetchLedgerStrict().then(function(cloud){
       if(!cloud) return;
       if(sameJSON(cloud, sbBaseline)) return; // nothing new since our last sync
@@ -1149,7 +1159,11 @@ window.__ledgerMain = function(){
         state = merged;
         try { renderView(currentView); } catch(e){ console.error(e); }
       }
-    }).catch(function(e){ console.error('pollLedgerStateFromCloud:', e); });
+    }).catch(function(e){
+      console.error('pollLedgerStateFromCloud:', e);
+      // logged out (or the session expired): stop asking the server
+      if(/401/.test(String(e && e.message))) _pollStopped = true;
+    });
   }
   function startStatePolling(){
     if(statePollTimer) clearInterval(statePollTimer);
