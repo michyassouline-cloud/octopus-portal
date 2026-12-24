@@ -2485,6 +2485,71 @@ window.__ledgerMain = function(){
     renderCustomerStatement(accountTag, name);
   }
 
+
+  // Month-end account balance for one customer: files count from their
+  // release date (invoiced files with no release date on file fall back to
+  // arrival date), payments from their date (a check from its check date).
+  // Shown as the customer's account: owing is below zero.
+  function customerBalanceChartHTML(allRows, paidList, adjustment, from, to, year){
+    var MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var events = [];
+    allRows.forEach(function(r){
+      if(!(r.finished || (r.released && Number(r.sold)>0))) return;
+      var d = r.releaseDate || r.arrivalDate; if(!d) return;
+      events.push({ d:d, v:-(Number(r.sold)||0) });
+    });
+    paidList.forEach(function(p){
+      var d = (p.method==='check' && p.checkDate) ? p.checkDate : p.date; if(!d) return;
+      events.push({ d:d, v:(Number(p.amount)||0) });
+    });
+    var today = todayISO(), curM = today.slice(0,7);
+    function addM(m, k){ var y = +m.slice(0,4), mo = +m.slice(5,7)-1+k; y += Math.floor(mo/12); mo = ((mo%12)+12)%12; return y+'-'+String(mo+1).padStart(2,'0'); }
+    var startM, endM;
+    if(year && year!=='all'){ startM = year+'-01'; endM = year+'-12'; if(endM>curM) endM = curM; }
+    else if(from || to){ startM = (from||'').slice(0,7) || (events.length ? events.map(function(e){return e.d;}).sort()[0].slice(0,7) : addM(curM,-11)); endM = (to||'').slice(0,7) || curM; }
+    else { endM = curM; startM = addM(curM,-11); }
+    if(startM > endM) return '';
+    var months = []; for(var m = startM; m <= endM && months.length < 120; m = addM(m,1)) months.push(m);
+    var vals = months.map(function(m){
+      var end = m===curM ? today : m+'-31';
+      var bal = -adjustment;
+      events.forEach(function(e){ if(e.d <= end) bal += e.v; });
+      return bal;
+    });
+    if(!events.length && !adjustment) return '';
+    var mx = Math.max.apply(null, vals.concat([0])), mn = Math.min.apply(null, vals.concat([0]));
+    if(mx===mn){ mx += 1; }
+    // round the scale to friendly steps (10K, 25K, 50K …) with room for the value labels
+    var rawStep = (mx-mn)/4, mag = Math.pow(10, Math.floor(Math.log10(rawStep))), step = mag;
+    [1,2,2.5,5,10].some(function(k){ if(k*mag >= rawStep){ step = k*mag; return true; } return false; });
+    mx = mx>0 ? Math.ceil(mx*1.12/step)*step : 0; mn = mn<0 ? Math.floor(mn*1.12/step)*step : 0;
+    if(mx===mn) mx = step;
+    var W = 760, H = 240, padL = 70, padR = 12, padT = 16, padB = 40;
+    var n = months.length, slot = (W-padL-padR)/n, bw = Math.max(4, Math.min(36, slot*0.6));
+    function Y(v){ return padT + (H-padT-padB)*(mx - v)/(mx - mn); }
+    var y0 = Y(0), grid = '';
+    for(var v = mn; v <= mx + step/2; v += step){
+      var gy = Y(v);
+      grid += '<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+gy+'" y2="'+gy+'" stroke="var(--border)" stroke-width="1"/>'+
+        '<text x="'+(padL-6)+'" y="'+(gy+4)+'" text-anchor="end" style="font-family:var(--font-mono);font-size:10px;fill:var(--ink-faint)">'+fmt(Math.round(v))+'</text>';
+    }
+    var bars = '', labels = '', vlabels = '', every = Math.ceil(n/13);
+    vals.forEach(function(v,i){
+      var x = padL + slot*i + slot/2, top = Math.min(Y(v), y0), h = Math.max(1, Math.abs(Y(v)-y0));
+      var col = v < -0.5 ? '#AE3838' : '#2C7A54';
+      bars += '<rect x="'+(x-bw/2)+'" y="'+top+'" width="'+bw+'" height="'+h+'" rx="2" fill="'+col+'"><title>'+MN[+months[i].slice(5,7)-1]+' '+months[i].slice(0,4)+': '+fmt(Math.round(v))+'</title></rect>';
+      if(n<=14 && Math.abs(v)>=0.5) vlabels += '<text x="'+x+'" y="'+(v<0 ? top+h+11 : top-4)+'" text-anchor="middle" style="font-family:var(--font-mono);font-size:9px;fill:var(--ink-dim)">'+(Math.abs(v)>=1000 ? (v<0?'−':'')+fmt(Math.round(Math.abs(v)/1000))+'K' : fmt(Math.round(v)))+'</text>';
+      if(i%every===0) labels += '<text x="'+x+'" y="'+(H-padB+16)+'" text-anchor="middle" style="font-family:var(--font-body);font-size:10px;fill:var(--ink-faint)">'+MN[+months[i].slice(5,7)-1]+'</text>'+
+        ((i===0 || months[i].slice(5,7)==='01') ? '<text x="'+x+'" y="'+(H-padB+29)+'" text-anchor="middle" style="font-family:var(--font-body);font-size:9.5px;font-weight:600;fill:var(--ink-dim)">'+months[i].slice(0,4)+'</text>' : '');
+    });
+    var zero = '<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+y0+'" y2="'+y0+'" stroke="var(--ink-faint)" stroke-width="1.2"/>';
+    return '<div class="section no-break"><div class="section-head"><h2>'+bi('Account balance by month','رصيد الحساب حسب الشهر')+'</h2>'+
+      '<span class="hint">'+bi('End of each month · below zero = amount owed','نهاية كل شهر · تحت الصفر = المبلغ المستحق')+'</span></div>'+
+      '<div class="table-wrap" style="padding:16px 18px;"><svg viewBox="0 0 '+W+' '+H+'" width="100%" style="max-width:'+W+'px; display:block;">'+grid+zero+bars+vlabels+labels+'</svg>'+
+      '<div style="display:flex; gap:16px; font-size:12px; margin-top:6px;"><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#AE3838;margin-right:6px;"></span>'+bi('Owes','مستحق عليه')+'</span>'+
+      '<span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#2C7A54;margin-right:6px;"></span>'+bi('Settled / in credit','مسدد / رصيد دائن')+'</span></div></div></div>';
+  }
+
   function renderCustomerStatement(accountTag, name){
     var root = document.getElementById('view-statement');
     var isCombined = accountTag === 'Combined';
@@ -2745,6 +2810,7 @@ window.__ledgerMain = function(){
           '<div class="card tint-good"><div class="card-label">'+bi('Total paid','إجمالي المدفوع')+'</div><div class="card-value">'+fmt(paid)+'</div><div class="card-sub">'+paidSub+'</div></div>'+
           '<div class="card '+(balance>0?'tint-danger':'tint-good')+'"><div class="card-label">'+bi('Total debt','إجمالي الدين')+'</div><div class="card-value">'+fmt(balance)+'</div><div class="card-sub">'+(limit!=null?bi('Credit limit','الحد الائتماني')+' '+fmt(limit)+' · ':'')+(debtSub ? debtSub : st.label+(adjustment ? ' · '+bi('includes account adjustment of','يشمل تعديل حساب بقيمة')+' '+fmt(adjustment) : ''))+'</div></div>'+
         '</div>'+
+        customerBalanceChartHTML(allRows, paidList, adjustment, hasDateRange&&statementYear==='all'?statementFrom:'', hasDateRange&&statementYear==='all'?statementTo:'', statementYear)+
         (hasPaymentRows ? '<div class="section"><div class="section-head"><h2>'+bi('Payment history','سجل الدفعات')+'</h2><span class="hint">'+bi(paidRows.length+' payment'+(paidRows.length===1?'':'s')+' logged','عدد الدفعات المسجلة: '+paidRows.length)+'</span></div>'+
           '<div class="table-wrap"><table><thead><tr><th>'+bi('Date','التاريخ')+'</th><th class="num">'+bi('Amount','المبلغ')+'</th><th>'+bi('Note','ملاحظة')+'</th></tr></thead><tbody>'+
             paymentRows + adjustmentRow +
@@ -4247,6 +4313,72 @@ window.__ledgerMain = function(){
     return 'Hello,\n\nThe following file'+(items.length>1?'s were':' was')+' released more than a month ago and we still have not received '+(items.length>1?'their invoices':'its invoice')+' ('+account+' account):\n\n'+
       lines.join('\n')+'\n\nPlease send '+(items.length>1?'the invoices':'the invoice')+' as soon as possible.\nThank you.';
   }
+
+  // ---------- Outside customers: collect payment in advance ----------
+  // Deia's customers that aren't office customers (anything that isn't a plain
+  // customer number, except "number+A" customers like 165A and F038 / F047)
+  // must pay before we pay their files. Each file shows here from 7 days
+  // before its arrival date until the arrival day, and drops off once the
+  // customer's payments cover it.
+  var ADVANCE_EXCLUDE = { 'f038':1, 'f047':1 };
+  function isOutsideCustomer(name){
+    var n = String(name||'').trim();
+    if(!n) return false;
+    if(/^\d+$/.test(n)) return false;
+    if(/^\d+\s*A$/i.test(n)) return false;
+    if(ADVANCE_EXCLUDE[n.toLowerCase()]) return false;
+    return true;
+  }
+  function advancePaymentDue(){
+    if(accessibleAccounts().indexOf('Deia')===-1) return [];
+    var today = todayISO();
+    var d = new Date(today+'T00:00:00'); d.setDate(d.getDate()+7);
+    var limit = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    var byCust = {};
+    shipments.concat(notFinished||[]).forEach(function(f){
+      if(f.account!=='Deia' || !isOutsideCustomer(f.customer)) return;
+      if(!f.arrivalDate || f.arrivalDate < today || f.arrivalDate > limit) return;
+      if(state.releaseDates[f.id]) return;
+      var k = f.customer.trim();
+      (byCust[k] = byCust[k] || []).push(f);
+    });
+    var agg = {};
+    customerAggregates().forEach(function(m){ if(m.account==='Deia' || (m.isCombined && m.accountList.indexOf('Deia')>-1)) agg[m.customer] = m; });
+    return Object.keys(byCust).map(function(name){
+      var files = byCust[name].sort(function(a,b){ return a.arrivalDate.localeCompare(b.arrivalDate); });
+      var priced = files.reduce(function(a,f){ return a+(Number(f.sold)||0); }, 0);
+      var unpriced = files.filter(function(f){ return !(Number(f.sold)>0); }).length;
+      var m = agg[name];
+      // balance > 0 = still owes on older files; < 0 = credit already paid in
+      var bal = m ? m.balance : 0;
+      var toCollect = Math.max(0, priced + bal);
+      var days = Math.round((new Date(files[0].arrivalDate+'T00:00:00') - new Date(today+'T00:00:00'))/86400000);
+      return { name:name, files:files, priced:priced, unpriced:unpriced, balance:bal, toCollect:toCollect, days:days };
+    }).filter(function(x){ return x.toCollect>0.5 || x.unpriced>0; })
+      .sort(function(a,b){ return a.days-b.days || b.toCollect-a.toCollect; });
+  }
+  function advancePaymentHTML(){
+    var due = advancePaymentDue();
+    if(!due.length) return '';
+    var total = due.reduce(function(a,x){ return a+x.toCollect; }, 0);
+    var blocks = due.map(function(x){
+      var when = x.days===0 ? '<span class="pill danger">Arrives today</span>' : '<span class="pill warn">'+x.days+' day'+(x.days>1?'s':'')+' to arrival</span>';
+      var rows = x.files.map(function(f){
+        return '<tr><td><b>'+esc(f.fileNumber||'—')+'</b></td><td class="muted">'+esc(f.containerNumber||'')+'</td><td class="muted">'+esc(f.goods||'')+'</td><td>'+fmtDate(f.arrivalDate)+'</td>'+
+          '<td class="num">'+(Number(f.sold)>0 ? fmt(f.sold) : '<span class="pill">Amount not set</span>')+'</td></tr>';
+      }).join('');
+      var balNote = x.balance > 0.5 ? ' · includes '+fmt(x.balance)+' still owed on earlier files'
+        : (x.balance < -0.5 ? ' · '+fmt(-x.balance)+' already paid in advance, taken off' : '');
+      return '<div style="margin-bottom:14px;"><div style="display:flex; align-items:center; gap:10px; margin:0 0 6px; flex-wrap:wrap;">'+
+          '<b style="font-size:15px;">'+esc(x.name)+'</b>'+when+
+          '<span style="flex:1"></span><span>'+(x.toCollect>0.5 ? 'Collect <b class="num" style="font-size:16px;">'+fmt(x.toCollect)+'</b>'+(x.unpriced?' <span class="muted">+ '+x.unpriced+' file'+(x.unpriced>1?'s':'')+' with no amount yet</span>':'') : '<b>Amount not set yet</b> <span class="muted">— enter the sold price in the shipment list</span>')+'</span></div>'+
+        (balNote ? '<div class="muted" style="font-size:12px; margin:-2px 0 6px;">'+balNote.slice(3)+'</div>' : '')+
+        '<div class="table-wrap"><table><thead><tr><th>File #</th><th>Container</th><th>Goods</th><th>Arrival</th><th class="num">Sold</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    }).join('');
+    return '<div class="section wf-alert"><div class="section-head"><h2>💰 Take payment in advance — Deia outside customers</h2>'+
+      '<span class="hint">Arriving within 7 days · total to collect '+fmt(total)+' · disappears once their payment is logged</span></div>'+blocks+'</div>';
+  }
+
   function lateInvoiceHTML(){
     var late = lateInvoiceFiles();
     if(!late.length) return '';
@@ -4266,6 +4398,14 @@ window.__ledgerMain = function(){
     return '<div class="section wf-alert"><div class="section-head"><h2>⚠ Released over a month ago — no invoice yet</h2><span class="hint">Ask NASA for these invoices — “Copy request message” gives you a ready text to send</span></div>'+blocks+'</div>';
   }
   function updateLateBadges(){
+    try {
+      var ov = document.querySelector('#mainnav .navitem[data-view="overview"]');
+      if(ov){
+        var nAdv = advancePaymentDue().length, ob = ov.querySelector('.nav-badge');
+        if(nAdv){ if(!ob){ ob = document.createElement('span'); ob.className = 'nav-badge'; ov.appendChild(ob); } ob.textContent = nAdv; ob.title = nAdv+' outside customer'+(nAdv>1?'s':'')+' to collect payment from before arrival'; }
+        else if(ob) ob.remove();
+      }
+    } catch(e){}
     var late = lateInvoiceFiles(), n = {};
     late.forEach(function(x){ n[x.s.account] = (n[x.s.account]||0) + 1; });
     ACCOUNTS.forEach(function(a){
@@ -4506,6 +4646,7 @@ window.__ledgerMain = function(){
     }).join('') : '<div class="empty">No customers currently over their credit limit.</div>';
 
     root.innerHTML =
+      advancePaymentHTML()+
       lateInvoiceHTML()+
       '<div class="grid-cards">'+
         '<div class="card"><div class="card-label">Combined Sold</div><div class="card-value">'+fmt(grandSold)+'</div><div class="card-sub">Across Michy, Deia &amp; Ayman</div></div>'+
