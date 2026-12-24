@@ -4334,10 +4334,14 @@ window.__ledgerMain = function(){
     var today = todayISO();
     var d = new Date(today+'T00:00:00'); d.setDate(d.getDate()+7);
     var limit = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    // Files that already arrived but aren't released or paid keep showing
+    // (as overdue) for up to 60 days after arrival.
+    var b = new Date(today+'T00:00:00'); b.setDate(b.getDate()-60);
+    var back = b.getFullYear()+'-'+String(b.getMonth()+1).padStart(2,'0')+'-'+String(b.getDate()).padStart(2,'0');
     var byCust = {};
     shipments.concat(notFinished||[]).forEach(function(f){
       if(f.account!=='Deia' || !isOutsideCustomer(f.customer)) return;
-      if(!f.arrivalDate || f.arrivalDate < today || f.arrivalDate > limit) return;
+      if(!f.arrivalDate || f.arrivalDate < back || f.arrivalDate > limit) return;
       if(state.releaseDates[f.id]) return;
       var k = f.customer.trim();
       (byCust[k] = byCust[k] || []).push(f);
@@ -4362,7 +4366,7 @@ window.__ledgerMain = function(){
     if(!due.length) return '';
     var total = due.reduce(function(a,x){ return a+x.toCollect; }, 0);
     var blocks = due.map(function(x){
-      var when = x.days===0 ? '<span class="pill danger">Arrives today</span>' : '<span class="pill warn">'+x.days+' day'+(x.days>1?'s':'')+' to arrival</span>';
+      var when = x.days<0 ? '<span class="pill danger">Arrived '+(-x.days)+' day'+(x.days<-1?'s':'')+' ago — not paid</span>' : x.days===0 ? '<span class="pill danger">Arrives today</span>' : '<span class="pill warn">'+x.days+' day'+(x.days>1?'s':'')+' to arrival</span>';
       var rows = x.files.map(function(f){
         return '<tr><td><b>'+esc(f.fileNumber||'—')+'</b></td><td class="muted">'+esc(f.containerNumber||'')+'</td><td class="muted">'+esc(f.goods||'')+'</td><td>'+fmtDate(f.arrivalDate)+'</td>'+
           '<td class="num">'+(Number(f.sold)>0 ? fmt(f.sold) : '<span class="pill">Amount not set</span>')+'</td></tr>';
@@ -4376,7 +4380,7 @@ window.__ledgerMain = function(){
         '<div class="table-wrap"><table><thead><tr><th>File #</th><th>Container</th><th>Goods</th><th>Arrival</th><th class="num">Sold</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
     }).join('');
     return '<div class="section wf-alert"><div class="section-head"><h2>💰 Take payment in advance — Deia outside customers</h2>'+
-      '<span class="hint">Arriving within 7 days · total to collect '+fmt(total)+' · disappears once their payment is logged</span></div>'+blocks+'</div>';
+      '<span class="hint">Arriving within 7 days or already arrived and unpaid · total to collect '+fmt(total)+' · disappears once their payment is logged</span></div>'+blocks+'</div>';
   }
 
   function lateInvoiceHTML(){
