@@ -3171,7 +3171,7 @@ window.__ledgerMain = function(){
   function openProblemModal(id){
     var p = id ? state.problems.find(function(x){ return x.id===id; }) : null;
     var isNew = !p;
-    p = p ? JSON.parse(JSON.stringify(p)) : { id:uid(), type:'stuck', account: wfAccounts()[0], status:'open', date: todayISO(), remarks:[] };
+    p = p ? JSON.parse(JSON.stringify(p)) : { id:uid(), type:'stuck', account: defaultAccountOf(wfAccounts()), status:'open', date: todayISO(), remarks:[] };
     var accts = wfAccounts();
     function opt(list, cur){ return list.map(function(v){ return '<option value="'+esc(v)+'" '+(v===cur?'selected':'')+'>'+esc(v)+'</option>'; }).join(''); }
     var root = document.getElementById('modal-root');
@@ -3331,7 +3331,7 @@ window.__ledgerMain = function(){
   function openAgreementModal(id){
     var a = id ? state.agreements.find(function(x){ return x.id===id; }) : null;
     var isNew = !a;
-    a = a ? JSON.parse(JSON.stringify(a)) : { id:uid(), account: wfAccounts()[0], customer:'', title:'', terms:'', prices:[{goods:'Toys', minContainers:'', price:''}], validFrom:todayISO(), validTo:'', active:true, remarks:[] };
+    a = a ? JSON.parse(JSON.stringify(a)) : { id:uid(), account: defaultAccountOf(wfAccounts()), customer:'', title:'', terms:'', prices:[{goods:'Toys', minContainers:'', price:''}], validFrom:todayISO(), validTo:'', active:true, remarks:[] };
     var root = document.getElementById('modal-root');
     function priceRow(x){ return '<div class="wf-price-row"><input class="wf-pg" placeholder="Goods (e.g. Toys)" value="'+esc(x.goods||'')+'"><input class="wf-pm" type="number" placeholder="Min. containers" value="'+esc(x.minContainers||'')+'"><input class="wf-pp" type="number" step="0.01" placeholder="Price / container" value="'+esc(x.price||'')+'"><button type="button" class="btn small ghost danger wf-prm">✕</button></div>'; }
     root.innerHTML =
@@ -3424,7 +3424,7 @@ window.__ledgerMain = function(){
   function openTaskModal(id){
     var t = id ? state.tasks.find(function(x){ return x.id===id; }) : null;
     var isNew = !t;
-    t = t ? JSON.parse(JSON.stringify(t)) : { id:uid(), title:'', assignee: me() || 'michy', account: ACCESS.full ? 'Michy' : (ACCESS.account||wfAccounts()[0]), due:'', note:'', done:false };
+    t = t ? JSON.parse(JSON.stringify(t)) : { id:uid(), title:'', assignee: me() || 'michy', account: ACCESS.full ? defaultAccountOf(wfAccounts()) : (ACCESS.account||defaultAccountOf(wfAccounts())), due:'', note:'', done:false };
     var people = ACCESS.full ? PEOPLE : [me()];
     var root = document.getElementById('modal-root');
     root.innerHTML =
@@ -5679,13 +5679,18 @@ function renderView(view){
     document.getElementById('confirm-ok').addEventListener('click', function(){ closeModal(); onConfirm(); });
   }
 
+  // Deia carries most of the entries, so every new log form starts on Deia
+  // (when the user can see Deia) unless it was opened from a specific account.
+  function defaultAccountOf(list){ return list.indexOf('Deia')>-1 ? 'Deia' : list[0]; }
+
   function openPaymentModal(type, presetAccount, presetCustomer, editId){
     var accounts = accessibleAccounts();
     var editArr = type==='customer' ? state.customerPayments : state.nasaPayments;
     var editRec = editId ? (editArr||[]).find(function(x){ return x.id===editId; }) : null;
     var isEdit = !!editRec;
     if(isEdit){ presetAccount = editRec.account; presetCustomer = editRec.customer; }
-    var initialAccount = (presetAccount && accounts.indexOf(presetAccount)>-1) ? presetAccount : accounts[0];
+    var initialAccount = (presetAccount && accounts.indexOf(presetAccount)>-1) ? presetAccount : defaultAccountOf(accounts);
+    presetAccount = initialAccount;
     function customersForAccount(acct){
       return accessCustomerFilter(customerAggregates()).filter(function(m){ return m.account===acct; }).map(function(m){ return m.customer; }).sort();
     }
@@ -5827,6 +5832,7 @@ function renderView(view){
     var editRec = editId ? (state.externalWorkerPayments||[]).find(function(x){ return x.id===editId; }) : null;
     var isEdit = !!editRec;
     if(isEdit) presetAccount = editRec.account;
+    if(!presetAccount) presetAccount = defaultAccountOf(accessibleAccounts());
     var root = document.getElementById('modal-root');
     root.innerHTML =
       '<div class="overlay" id="extw-overlay">'+
@@ -5916,6 +5922,7 @@ function renderView(view){
     var editRec = editId ? (state.officeExpenses||[]).find(function(x){ return x.id===editId; }) : null;
     var isEdit = !!editRec;
     if(isEdit) presetAccount = editRec.account;
+    if(!presetAccount) presetAccount = defaultAccountOf(accessibleAccounts());
     // Currency list: the usual ones plus anything already used (type any other code, e.g. a crypto coin).
     var officeCurs = OFFICE_CURRENCIES.slice();
     (state.officeExpenses||[]).forEach(function(x){ var c = (x.currency||'').toUpperCase(); if(c && officeCurs.indexOf(c)===-1) officeCurs.push(c); });
