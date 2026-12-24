@@ -4334,27 +4334,33 @@ window.__ledgerMain = function(){
     var today = todayISO();
     var d = new Date(today+'T00:00:00'); d.setDate(d.getDate()+7);
     var limit = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-    // Files that already arrived but aren't released or paid keep showing
-    // (as overdue) for up to 60 days after arrival.
-    var b = new Date(today+'T00:00:00'); b.setDate(b.getDate()-60);
-    var back = b.getFullYear()+'-'+String(b.getMonth()+1).padStart(2,'0')+'-'+String(b.getDate()).padStart(2,'0');
+    // Arrived files keep showing (as overdue) until the customer pays. Only
+    // files arriving from 1 Dec 2026 on (when this reminder started) are
+    // considered, so old history doesn't flood the list.
+    var back = '2026-12-01';
     var byCust = {};
-    shipments.concat(notFinished||[]).forEach(function(f){
+    // Only the customer's payment clears a reminder -- release doesn't.
+    // inBalance marks files the customer balance already counts (invoiced, or
+    // released with a price) so they aren't added twice below.
+    function addFile(f, invoiced){
       if(f.account!=='Deia' || !isOutsideCustomer(f.customer)) return;
       if(!f.arrivalDate || f.arrivalDate < back || f.arrivalDate > limit) return;
-      if(state.releaseDates[f.id]) return;
       var k = f.customer.trim();
-      (byCust[k] = byCust[k] || []).push(f);
-    });
+      (byCust[k] = byCust[k] || []).push({ f:f, inBalance: invoiced || (!!state.releaseDates[f.id] && Number(f.sold)>0) });
+    }
+    shipments.forEach(function(f){ addFile(f, true); });
+    (notFinished||[]).forEach(function(f){ addFile(f, false); });
     var agg = {};
     customerAggregates().forEach(function(m){ if(m.account==='Deia' || (m.isCombined && m.accountList.indexOf('Deia')>-1)) agg[m.customer] = m; });
     return Object.keys(byCust).map(function(name){
-      var files = byCust[name].sort(function(a,b){ return a.arrivalDate.localeCompare(b.arrivalDate); });
+      var entries = byCust[name].sort(function(a,b){ return a.f.arrivalDate.localeCompare(b.f.arrivalDate); });
+      var files = entries.map(function(x){ return x.f; });
       var priced = files.reduce(function(a,f){ return a+(Number(f.sold)||0); }, 0);
+      var counted = entries.reduce(function(a,x){ return a + (x.inBalance ? (Number(x.f.sold)||0) : 0); }, 0);
       var unpriced = files.filter(function(f){ return !(Number(f.sold)>0); }).length;
       var m = agg[name];
       // balance > 0 = still owes on older files; < 0 = credit already paid in
-      var bal = m ? m.balance : 0;
+      var bal = (m ? m.balance : 0) - counted; // balance on files outside this list
       var toCollect = Math.max(0, priced + bal);
       var days = Math.round((new Date(files[0].arrivalDate+'T00:00:00') - new Date(today+'T00:00:00'))/86400000);
       return { name:name, files:files, priced:priced, unpriced:unpriced, balance:bal, toCollect:toCollect, days:days };
