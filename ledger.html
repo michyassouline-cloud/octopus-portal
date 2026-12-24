@@ -4628,6 +4628,42 @@ window.__ledgerMain = function(){
   }
 
   // ---------- render: overview ----------
+  // Profit per shipment-list year (2025 list, 2026 list …) for one account:
+  // the files' own profit, minus untied external-worker payments dated in
+  // that calendar year (same rule as accountTotals' profit).
+  function accountProfitByYear(account){
+    var out = {};
+    shipments.forEach(function(s){ if(s.account!==account) return; var y = String(s.year); out[y] = (out[y]||0) + (Number(s.profit)||0); });
+    (state.externalWorkerPayments||[]).forEach(function(p){
+      if(p.account!==account || extNotSubtracted(p)) return;
+      var y = String(p.date||'').slice(0,4); if(!y) return;
+      out[y] = (out[y]||0) - effectiveAmount(p);
+    });
+    return out;
+  }
+  function profitByYearHTML(){
+    var accts = accessibleAccounts().filter(function(a){ return a==='Michy' || a==='Deia'; });
+    if(!accts.length) return '';
+    var per = {}, years = {};
+    accts.forEach(function(a){ per[a] = accountProfitByYear(a); Object.keys(per[a]).forEach(function(y){ years[y] = true; }); });
+    shipments.forEach(function(s){ if(accts.indexOf(s.account)>-1) years[String(s.year)] = true; });
+    var ys = Object.keys(years).filter(function(y){ return shipments.some(function(s){ return String(s.year)===y; }); }).sort();
+    if(!ys.length) return '';
+    var cards = ys.map(function(y){
+      var total = 0;
+      var lines = accts.map(function(a){
+        var v = per[a][y]||0; total += v;
+        return '<div style="display:flex; justify-content:space-between; align-items:baseline; padding:4px 0;"><span style="color:'+ACCOUNT_COLOR[a]+'; font-weight:600;">'+a+'</span>'+
+          '<span class="num" style="font-size:18px; font-weight:600;'+(v<0?' color:var(--danger);':'')+'">'+fmt(Math.round(v))+'</span></div>';
+      }).join('');
+      return '<div class="card"><div class="card-label">Profit · '+y+' list</div>'+lines+
+        (accts.length>1 ? '<div style="display:flex; justify-content:space-between; align-items:baseline; border-top:1px solid var(--border); margin-top:6px; padding-top:8px;"><span style="font-weight:600;">Total — Michy + Deia</span>'+
+          '<span class="num" style="font-size:24px; font-weight:700;'+(total<0?' color:var(--danger);':'')+'">'+fmt(Math.round(total))+'</span></div>' : '')+
+        '<div class="card-sub">Files on the '+y+' list · minus external payments dated '+y+'</div></div>';
+    }).join('');
+    return '<div class="grid-cards">'+cards+'</div>';
+  }
+
   function renderOverview(){
     var root = document.getElementById('view-overview');
     var totals = accessibleAccounts().map(function(a){ return {account:a, t:accountTotals(a)}; });
@@ -4665,6 +4701,7 @@ window.__ledgerMain = function(){
         '<div class="card"><div class="card-label">Total Debt to NASA</div><div class="card-value'+(grandDebt<0?' row-neg':'')+'">'+fmt(grandDebt)+'</div><div class="card-sub">Cost minus payments made to NASA</div></div>'+
       '</div>'+
       '<div class="grid-cards">'+cards+'</div>'+
+      profitByYearHTML()+
       weeklyMoneyHTML()+
       '<div class="section"><div class="section-head"><h2>Debt to NASA by account</h2></div><div class="table-wrap" style="padding:18px 20px;"><div class="bars">'+bars+'</div></div></div>'+
       '<div class="section"><div class="section-head"><h2>Customers over their credit limit</h2><span class="hint">balance / limit</span></div><div class="table-wrap" style="padding:6px 20px;"><div class="kv">'+overLimitHtml+'</div></div></div>';
