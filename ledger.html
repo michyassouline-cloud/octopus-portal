@@ -563,6 +563,12 @@ window.__ledgerMain = function(){
   var _useShipmentsCache = !!(_cachedShipments && _cachedShipments.syncedAt && (!_embeddedSyncedAt || _cachedShipments.syncedAt >= _embeddedSyncedAt));
   var shipments = _useShipmentsCache ? _cachedShipments.shipments : JSON.parse(document.getElementById('shipments-data').textContent);
   var notFinished = _useShipmentsCache ? _cachedShipments.notFinished : JSON.parse(document.getElementById('notfinished-data').textContent);
+  // 2025 files marked red (cancelled) in the 2025 Shipment List. The 2025
+  // list isn't re-read live, so they're listed here once and dropped from
+  // every copy -- this browser's cache included -- so nothing can bring them back.
+  var CANCELLED_2025_IDS = {"2025-Michy-21--36":1,"2025-Michy-111-1141884-170":1,"2025-Michy-137--213":1,"2025-Michy-142--219":1,"2025-Michy-167-1144438-251":1,"2025-Deia-185--273":1,"2025-Deia-212-1138499-314":1,"2025-Deia-214--317":1,"2025-Deia-240-1138493-357":1,"2025-Deia-274-1137832-404":1,"2025-Deia-279-1138192-410":1,"2025-Deia-391-1141184-556":1,"2025-Deia-439--621":1,"2025-Deia-468--660":1,"2025-Deia-486--679":1,"2025-Deia-503--703":1,"2025-Deia-504--704":1,"2025-Deia-505--705":1,"2025-Deia-506--706":1,"2025-Deia-527--746":1,"2025-Deia-536--758":1,"2025-Deia-537--761":1,"2025-Deia-540--766":1,"2025-Deia-541--770":1,"2025-Deia-577--830":1,"2025-Deia-609--882":1,"2025-Deia-636-1144304-922":1,"2025-Deia-644--938":1,"2025-Deia-664-1144690-966":1,"2025-Deia-666--968":1,"2025-Deia-767--1118":1,"2025-Deia-773-Ready-1126":1,"2025-Deia-777--1130":1,"2025-Deia-794--1150":1,"2025-Ayman-13-1135519-85":1,"2025-Ayman-16-1137064-88":1};
+  shipments = shipments.filter(function(s){ return !CANCELLED_2025_IDS[s.id]; });
+  notFinished = notFinished.filter(function(s){ return !CANCELLED_2025_IDS[s.id]; });
 
   // The JSON baked into #state-data below is only a snapshot of whatever
   // the ledger looked like the last time this FILE itself was republished

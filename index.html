@@ -1888,6 +1888,8 @@ function parseSheet(wb, sheetName, version) {
       if (!String(cv(_CNNUM)).trim()) { last = { etaOrig:'', etaNew:'', etd:'', paid:'', paidDate:'', checkType:'', checkDate:'', releaseDate:'', declNum:'' }; }
       continue;
     }
+    // red customer cell = cancelled file: never shown
+    if (wb.__redRows && wb.__redRows[sheetName+'|'+_CUSTID] && wb.__redRows[sheetName+'|'+_CUSTID][i]) continue;
     const etaOrig=formatDate(cv(_ETAOR)),etaNew=formatDate(cv(_ETANW));
     const etd=_ETD>=0?formatDate(cv(_ETD)):'';
     const paidRaw=String(cv(_PAID));
@@ -2018,16 +2020,20 @@ function buildRedRows(ab){
       var swb = XLSX.read(ab, { type:'array', cellStyles:true });
       swb.SheetNames.forEach(function(sn){
         var ws = swb.Sheets[sn]; if(!ws || !ws['!ref']) return;
-        var rng = XLSX.utils.decode_range(ws['!ref']), merges = ws['!merges'] || [], set = {};
-        for(var r=rng.s.r; r<=rng.e.r; r++){
-          var cr = r, cc = 2;
-          for(var k=0;k<merges.length;k++){ var m = merges[k]; if(r>=m.s.r && r<=m.e.r && 2>=m.s.c && 2<=m.e.c){ cr = m.s.r; cc = m.s.c; break; } }
-          var cell = ws[XLSX.utils.encode_cell({ r:cr, c:cc })];
-          if(!cell || cell.v===undefined || String(cell.v).trim()==='') continue;
-          var st = cell.s, rgb = st && st.patternType==='solid' && st.fgColor && String(st.fgColor.rgb||'').toUpperCase();
-          if(rgb && /FF0000$/.test(rgb)) set[r] = true;
-        }
-        out[sn] = set;
+        var rng = XLSX.utils.decode_range(ws['!ref']), merges = ws['!merges'] || [];
+        // customer column: C (index 2) on partner tabs and 2026 Updates/Released, B (index 1) on 2025 Updates/Released
+        [1,2].forEach(function(col){
+          var set = {};
+          for(var r=rng.s.r; r<=rng.e.r; r++){
+            var cr = r, cc = col;
+            for(var k=0;k<merges.length;k++){ var m = merges[k]; if(r>=m.s.r && r<=m.e.r && col>=m.s.c && col<=m.e.c){ cr = m.s.r; cc = m.s.c; break; } }
+            var cell = ws[XLSX.utils.encode_cell({ r:cr, c:cc })];
+            if(!cell || cell.v===undefined || String(cell.v).trim()==='') continue;
+            var st = cell.s, rgb = st && st.patternType==='solid' && st.fgColor && String(st.fgColor.rgb||'').toUpperCase();
+            if(rgb && /FF0000$/.test(rgb)) set[r] = true;
+          }
+          out[sn+'|'+col] = set;
+        });
       });
     } catch(e){ console.error('buildRedRows:', e); }
     return out;
@@ -2065,7 +2071,7 @@ function parsePartnerSheet(wb, sheetName, version) {
     const rowNum = String(cv(0)).trim();
     if (!rowNum || isNaN(Number(rowNum))) continue;
     // A red customer cell marks a cancelled file in the sheet -- never show it.
-    if (wb.__redRows && wb.__redRows[sheetName] && wb.__redRows[sheetName][i]) { currentShipment = null; continue; }
+    if (wb.__redRows && wb.__redRows[sheetName+'|2'] && wb.__redRows[sheetName+'|2'][i]) { currentShipment = null; continue; }
 
     const _p26=version==='2026';
     // Verified from actual file data:
