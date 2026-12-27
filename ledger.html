@@ -4264,7 +4264,9 @@ window.__ledgerMain = function(){
           '<div class="field"><label>Amount</label><input type="number" step="0.01" min="0" id="pm-amount" value="'+esc(e.amount)+'" required></div>'+
           '<div class="field"><label>Currency</label><input id="pm-cur" list="pm-curs" value="'+esc(e.currency||'ILS')+'"><datalist id="pm-curs">'+currencies.map(function(c){ return '<option value="'+esc(c)+'">'; }).join('')+'</datalist></div>'+
           '<div class="field"><label>Date</label><input type="date" id="pm-date" value="'+esc(e.date||todayISO())+'"></div>'+
-          '<div class="field"><label>Category</label><select id="pm-cat">'+uniqSorted(PRIV_CATEGORIES.concat([e.category])).map(function(c){ return '<option '+(c===e.category?'selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select></div>'+
+          // every category already used in My Money is offered, and a new one can be typed
+          '<div class="field"><label>Category</label><input id="pm-cat" list="pm-cat-list" value="'+esc(e.category||'')+'" placeholder="Pick or type a category" autocomplete="off">'+
+            '<datalist id="pm-cat-list">'+uniqSorted(PRIV_CATEGORIES.concat((priv&&priv.entries||[]).map(function(x){ return x.category; })).filter(Boolean)).map(function(c){ return '<option value="'+esc(c)+'">'; }).join('')+'</datalist></div>'+
           '<div class="field"><label>How</label><select id="pm-method">'+Object.keys(PRIV_METHODS).map(function(k){ return '<option value="'+k+'" '+(k===e.method?'selected':'')+'>'+PRIV_METHODS[k]+'</option>'; }).join('')+'</select></div>'+
           '<div class="field"><label>My share % (joint deals)</label><input type="number" step="0.01" min="0" max="100" id="pm-share" value="'+esc(e.share||100)+'"></div>'+
           '<div class="field"><label>Gold ounces (optional)</label><input type="number" step="0.001" min="0" id="pm-oz" value="'+esc(e.ounces||'')+'" placeholder="for live gold value"></div>'+
@@ -4286,7 +4288,7 @@ window.__ledgerMain = function(){
       var rec = Object.assign({}, e, {
         dir:dir, person:document.getElementById('pm-person').value.trim(), project:document.getElementById('pm-project').value.trim(),
         amount:Math.abs(parseFloat(document.getElementById('pm-amount').value)||0), currency:(document.getElementById('pm-cur').value.trim()||'ILS').toUpperCase(),
-        date:document.getElementById('pm-date').value || todayISO(), category:document.getElementById('pm-cat').value, method:document.getElementById('pm-method').value,
+        date:document.getElementById('pm-date').value || todayISO(), category:(document.getElementById('pm-cat').value||'').trim()||'Other', method:document.getElementById('pm-method').value,
         purpose:document.getElementById('pm-purpose').value.trim(), note:document.getElementById('pm-note').value.trim()
       });
       var shv = parseFloat(document.getElementById('pm-share').value);
