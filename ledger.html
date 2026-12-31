@@ -2668,6 +2668,14 @@ window.__ledgerMain = function(){
     var due60 = (function(){ var d = new Date(todayStr+'T00:00:00'); d.setDate(d.getDate()-60); return d.toISOString().slice(0,10); })();
     function isDueNow(r){ return !r.released && hasArrived(r) && (r.mekifa || r.arrivalDate >= due60); }
     var dueSold = rows.reduce(function(a,r){ return isDueNow(r) ? a+r.sold : a; }, 0);
+    // "Coming soon" = files arriving in the next 60 days -- a heads-up of
+    // what's on the way, not counted as owed yet.
+    var soon60 = (function(){ var d = new Date(todayStr+'T00:00:00'); d.setDate(d.getDate()+60); return d.toISOString().slice(0,10); })();
+    function isComingSoon(r){ return !r.released && r.arrivalDate && r.arrivalDate > todayStr && r.arrivalDate <= soon60; }
+    var soonRows = rows.filter(isComingSoon);
+    var soonSold = soonRows.reduce(function(a,r){ return a+(Number(r.sold)||0); }, 0);
+    var soonUnpriced = soonRows.filter(function(r){ return !(Number(r.sold)>0); }).length;
+    var soonFirst = soonRows.map(function(r){ return r.arrivalDate; }).sort()[0];
     var maxCount = Math.max.apply(null, breakdown.map(function(b){ return b.count; }).concat([1]));
 
     // Headline figures follow the same date window as the container list —
@@ -2837,7 +2845,8 @@ window.__ledgerMain = function(){
       var releaseCell = r.releaseDate
         ? fmtDate(r.releaseDate)
         : (isDueNow(r) ? '<span class="pill warn">'+(r.mekifa?'Mekifa · ':'')+'Due to pay</span>'
-          : (r.finished && hasArrived(r) ? '<span class="muted" title="Arrived over 60 days ago with no release date on record">'+bi('No release date','لا يوجد تاريخ إفراج')+'</span>' : '<span class="muted">—</span>'));
+          : (r.finished && hasArrived(r) ? '<span class="muted" title="Arrived over 60 days ago with no release date on record">'+bi('No release date','لا يوجد تاريخ إفراج')+'</span>'
+            : (isComingSoon(r) ? '<span class="pill">'+bi('Coming soon','قريبًا')+'</span>' : '<span class="muted">—</span>')));
       // Nationality shown as a small flag right next to the name — no dropdown,
       // this is read straight from your spreadsheet (editable there, not here).
       var consigneeCell = !r.consignee ? '<span class="muted">—</span>' :
@@ -2909,6 +2918,11 @@ window.__ledgerMain = function(){
           '<div class="grid-cards">'+
             '<div class="card tint-good"><div class="card-label">'+bi('Released — already picked up','تم الإفراج والاستلام')+'</div><div class="card-value">'+fmt(releasedSold)+'</div><div class="card-sub">'+bi('Shipments already cleared and picked up from the port','الشحنات التي تم تخليصها واستلامها من الميناء')+'</div></div>'+
             '<div class="card tint-danger"><div class="card-label">'+bi('Payment due','الدفع مستحق')+'</div><div class="card-value">'+fmt(dueSold)+'</div><div class="card-sub">'+bi('About to finish','على وشك الانتهاء')+'</div></div>'+
+            '<div class="card tint-accent"><div class="card-label">'+bi('Coming soon — next 60 days','قريبًا — خلال 60 يومًا')+'</div><div class="card-value">'+fmt(soonSold)+'</div>'+
+              '<div class="card-sub">'+(soonRows.length
+                ? bi(soonRows.length+' '+(soonRows.length===1?'file':'files')+' on the way'+(soonFirst?' · first arrives '+fmtDate(soonFirst):'')+(soonUnpriced?' · '+soonUnpriced+' without a price yet':'')+' · not owed yet',
+                     soonRows.length+' ملفات في الطريق'+(soonFirst?' · أول وصول '+fmtDate(soonFirst):'')+(soonUnpriced?' · '+soonUnpriced+' بدون سعر بعد':'')+' · غير مستحق بعد')
+                : bi('Nothing arriving in the next 60 days','لا شيء يصل خلال 60 يومًا'))+'</div></div>'+
           '</div>'+
         '</div>'+
         (breakdown.length ? '<div class="section no-break"><div class="section-head"><h2>'+bi('Containers &amp; cost by category','الحاويات والتكلفة حسب الفئة')+'</h2><span class="hint">'+containerTotal+' '+bi('containers total','إجمالي الحاويات')+(pendingContainers?' · '+pendingContainers+' '+bi('not yet invoiced','لم تتم فوترتها'):'')+'</span></div>'+
