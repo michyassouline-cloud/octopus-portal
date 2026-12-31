@@ -2459,7 +2459,7 @@ window.__ledgerMain = function(){
         rows.push({
           id: s.id, container: containers[0] || '—', containerCount: containers.length || 1,
           fileNumber: s.fileNumber||'—', goods:(s.goods||'').trim()||'Uncategorized',
-          sold:s.sold||0, arrivalDate:s.arrivalDate, year:s.year, finished:finished, releaseDate:releaseDate, mekifa:!!s.mekifa,
+          sold:s.sold||0, arrivalDate:s.arrivalDate, year:s.year, finished:finished, releaseDate:releaseDate, mekifa:!!s.mekifa || !!((state.heldFiles||{})[s.id]), // sheet says MEKIFA, or marked still-held in the ledger (2025 list)
           // Released = actually picked up from the port, whether or not the
           // office has formally invoiced it yet. A released-but-not-invoiced
           // file still represents a real debt, so this must reflect the real
