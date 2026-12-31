@@ -1367,6 +1367,31 @@ window.__ledgerMain = function(){
     }
     return out;
   }
+  // Files still waiting in Mekifa (full customs inspection): the "Type"
+  // column (index 24) of the sheet's Updates tab says MEKIFA. They stay in
+  // "Payment due" however long ago they arrived.
+  function parseUpdatesMekifa(wb){
+    var out = { byContainer:{}, byFile:{} };
+    var sn = wb.SheetNames.find(function(s){ return s.trim().toLowerCase()==='updates'; });
+    var ws = sn && wb.Sheets[sn];
+    if(!ws || !ws['!ref']) return out;
+    var range = XLSX.utils.decode_range(ws['!ref']);
+    function v(r,c){ var cell = ws[XLSX.utils.encode_cell({ r:r, c:c })]; return cell && cell.v!==undefined ? String(cell.v) : ''; }
+    for(var r=1; r<=range.e.r; r++){
+      if(!/mekif/i.test(v(r,24))) continue;
+      [v(r,8), v(r,19)].forEach(function(cn){ cn = cn.trim().toUpperCase(); if(cn) out.byContainer[cn] = true; });
+      var fn = v(r,21).trim(); if(/^\d{5,}$/.test(fn)) out.byFile[fn] = true;
+    }
+    return out;
+  }
+  function applyMekifa(records, mk){
+    records.forEach(function(rec){
+      var hit = (rec.fileNumber && mk.byFile[String(rec.fileNumber).trim()]) ||
+        String(rec.containerNumber||'').toUpperCase().split(/[\s,]+/).some(function(c){ return c && mk.byContainer[c]; });
+      if(hit) rec.mekifa = true; else delete rec.mekifa;
+    });
+  }
+
   // Fills in a release date from the sheet's Released tab for every 2026
   // shipment that doesn't already have one logged in the ledger (a date
   // logged by hand in the ledger always wins). Returns how many were added.
@@ -1810,6 +1835,8 @@ window.__ledgerMain = function(){
         // Released tab -> release dates (only where none is logged yet).
         try { applySheetReleaseDates(newShipments.concat(newNotFinished), parseReleasedTab2026(wb)); }
         catch(e){ console.error('Released tab:', e); }
+        try { applyMekifa(newShipments.concat(newNotFinished), parseUpdatesMekifa(wb)); }
+        catch(e){ console.error('Updates tab (Mekifa):', e); }
         spliceYear(shipments, 2026, newShipments);
         spliceYear(notFinished, 2026, newNotFinished);
         state.meta.lastSync = new Date().toISOString();
@@ -2432,7 +2459,7 @@ window.__ledgerMain = function(){
         rows.push({
           id: s.id, container: containers[0] || '—', containerCount: containers.length || 1,
           fileNumber: s.fileNumber||'—', goods:(s.goods||'').trim()||'Uncategorized',
-          sold:s.sold||0, arrivalDate:s.arrivalDate, year:s.year, finished:finished, releaseDate:releaseDate,
+          sold:s.sold||0, arrivalDate:s.arrivalDate, year:s.year, finished:finished, releaseDate:releaseDate, mekifa:!!s.mekifa,
           // Released = actually picked up from the port, whether or not the
           // office has formally invoiced it yet. A released-but-not-invoiced
           // file still represents a real debt, so this must reflect the real
@@ -2635,7 +2662,12 @@ window.__ledgerMain = function(){
     // not be counted here just because it's unreleased and not invoiced.
     var todayStr = todayISO();
     function hasArrived(r){ return !!(r.arrivalDate && r.arrivalDate <= todayStr); }
-    var dueSold = rows.reduce(function(a,r){ return (!r.released && hasArrived(r)) ? a+r.sold : a; }, 0);
+    // "Payment due" = arrived, not released, and either arrived in the last
+    // 60 days or still held in Mekifa. Older files with no release date on
+    // record are assumed picked up long ago.
+    var due60 = (function(){ var d = new Date(todayStr+'T00:00:00'); d.setDate(d.getDate()-60); return d.toISOString().slice(0,10); })();
+    function isDueNow(r){ return !r.released && hasArrived(r) && (r.mekifa || r.arrivalDate >= due60); }
+    var dueSold = rows.reduce(function(a,r){ return isDueNow(r) ? a+r.sold : a; }, 0);
     var maxCount = Math.max.apply(null, breakdown.map(function(b){ return b.count; }).concat([1]));
 
     // Headline figures follow the same date window as the container list —
@@ -2804,7 +2836,8 @@ window.__ledgerMain = function(){
       // shows its actual pickup date here, not a dash.
       var releaseCell = r.releaseDate
         ? fmtDate(r.releaseDate)
-        : (r.finished ? '<span class="pill warn">Due to pay</span>' : '<span class="muted">—</span>');
+        : (isDueNow(r) ? '<span class="pill warn">'+(r.mekifa?'Mekifa · ':'')+'Due to pay</span>'
+          : (r.finished && hasArrived(r) ? '<span class="muted" title="Arrived over 60 days ago with no release date on record">'+bi('No release date','لا يوجد تاريخ إفراج')+'</span>' : '<span class="muted">—</span>'));
       // Nationality shown as a small flag right next to the name — no dropdown,
       // this is read straight from your spreadsheet (editable there, not here).
       var consigneeCell = !r.consignee ? '<span class="muted">—</span>' :
